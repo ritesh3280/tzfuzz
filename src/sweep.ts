@@ -23,6 +23,7 @@ export interface FailureInScenario {
   result: TestResult;
   confirmation: Confirmation;
   confirmError?: string;
+  rerunMs?: number;
   zoneOverridden: boolean;
 }
 
@@ -267,12 +268,13 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
   };
 }
 
-function confirmationOf(again: RunResult): Pick<FailureInScenario, 'confirmation' | 'confirmError'> {
-  if (again.status === 'error') return { confirmation: 'unconfirmed', confirmError: again.error ?? 'unknown error' };
+function confirmationOf(again: RunResult): Pick<FailureInScenario, 'confirmation' | 'confirmError' | 'rerunMs'> {
+  const rerunMs = again.durationMs;
+  if (again.status === 'error') return { confirmation: 'unconfirmed', confirmError: again.error ?? 'unknown error', rerunMs };
   const status = again.tests[0]?.status;
-  if (status === 'failed') return { confirmation: 'confirmed' };
-  if (status === 'passed') return { confirmation: "didn't reproduce alone" };
-  return { confirmation: 'unconfirmed', confirmError: `the re-run reported it as ${status}` };
+  if (status === 'failed') return { confirmation: 'confirmed', rerunMs };
+  if (status === 'passed') return { confirmation: "didn't reproduce alone", rerunMs };
+  return { confirmation: 'unconfirmed', confirmError: `the re-run reported it as ${status}`, rerunMs };
 }
 
 function zoneOverridden(result: RunResult, test: TestResult): boolean {

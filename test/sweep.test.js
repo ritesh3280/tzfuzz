@@ -354,3 +354,12 @@ test('sweep: passedIn lists the scenarios where an excluded failing test passed'
     ['skipped', 't.js > skip', null],
   ]);
 });
+
+test('sweep: each confirmation keeps how long its re-run took, and unchecked scenarios have none', async () => {
+  const { run } = scripted((key, target, options) => {
+    if (key === 'baseline' || key === 'control') return runResult(target, [passing('x')]);
+    return runResult(target, [passing('x', { status: 'failed' })], { durationMs: options.only ? 234 : 10 });
+  });
+  const result = await sweep('/p', nodeTestAdapter, FIVE, { ...SCRIPTED, run });
+  assert.deepEqual(result.failuresByTestId[0].scenariosInOrder.map((s) => s.rerunMs ?? null), [234, 234, 234, null, null]);
+});

@@ -1,0 +1,153 @@
+import { performance } from 'node:perf_hooks';
+import type { Adapter, TestResult } from './adapters/types.js';
+import { runScenario } from './runner.js';
+import type { Scenario } from './scenarios.js';
+import type { FailureInScenario } from './sweep.js';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const HOUR_PROBES = [1, 3, 6, 12, 24].map((hours) => hours * HOUR);
+const DAY_PROBES = [3, 14, 60, 180].map((days) => days * DAY);
+const SLOWEST_RUN_FOR_EXACT_EDGES = 30_000;
+const SHORTEST_RUN_TIMEOUT = 10_000;
+const RUN_TIMEOUT_PER_RERUN_MS = 10;
+
+export type WindowKind = 'time-dependent' | 'zone-only' | 'unknown';
+export type EdgePrecision = 'minute' | 'coarse';
+
+export interface FailingWindow {
+  kind: WindowKind;
+  zone: string;
+  tick: boolean;
+  firstFailingInstant: number | null;
+  firstPassingInstantAfter: number | null;
+  underAMinute: boolean;
+  edgePrecision: EdgePrecision;
+}
+
+export interface Stopped {
+  step: 'window';
+  reason: string;
+}
+
+export interface WindowSearch {
+  window: FailingWindow;
+  runs: number;
+  stopped?: Stopped;
+}
+
+export interface ShrinkBudget {
+  runsPerFailure?: number;
+  timePerFailureMs?: number;
+  now?: () => number;
+}
+
+export interface WindowOptions extends ShrinkBudget {
+  dir: string;
+  adapter: Adapter;
+  run?: typeof runScenario;
+}
+
+export type FailingStart = Pick<FailureInScenario, 'scenario' | 'result' | 'rerunMs'>;
+
+export function runTimeoutMs(rerunMs: number | undefined): number {
+  return Math.max(SHORTEST_RUN_TIMEOUT, RUN_TIMEOUT_PER_RERUN_MS * (rerunMs ?? 0));
+}
+
+class OutOfRuns extends Error {}
+
+function onMinuteGrid(instant: number): number {
+  return Math.floor(instant / MINUTE) * MINUTE;
+}
+
+function scenarioAt(scenario: Scenario, instant: number): Scenario {
+  return { ...scenario, instant, id: `${scenario.zone}@${new Date(instant).toISOString()}` };
+}
+
+function testRunner(start: FailingStart, options: WindowOptions) {
+  const { dir, adapter, run = runScenario, runsPerFailure = 60, timePerFailureMs = 5 * 60_000, now = () => performance.now() } = options;
+  const deadline = now() + timePerFailureMs;
+  const timeoutMs = runTimeoutMs(start.rerunMs);
+  const state = { runs: 0, slowestRunMs: 0 };
+  const failsAt = async (instant: number): Promise<boolean> => {
+    if (state.runs >= runsPerFailure) throw new OutOfRuns(`used all ${runsPerFailure} runs`);
+    if (now() >= deadline) throw new OutOfRuns(`used all ${timePerFailureMs} ms`);
+    state.runs++;
+    const result = await run(dir, adapter, scenarioAt(start.scenario, instant), { timeoutMs, only: start.result });
+    state.slowestRunMs = Math.max(state.slowestRunMs, result.durationMs);
+    const status: TestResult['status'] | undefined = result.tests[0]?.status;
+    if (result.status === 'error') throw new OutOfRuns(`a run failed to produce a result: ${result.error}`);
+    if (status === 'failed') return true;
+    if (status === 'passed') return false;
+    throw new OutOfRuns(`a run reported the test as ${status}`);
+  };
+  return { failsAt, state };
+}
+
+export async function findWindow(start: FailingStart, options: WindowOptions): Promise<WindowSearch> {
+  const failing = start.scenario.instant;
+  const { failsAt, state } = testRunner(start, options);
+  const found: { passingBefore: number | null; passingAfter: number | null; firstFailing: number | null; firstPassingAfter: number | null } = {
+    passingBefore: null,
+    passingAfter: null,
+    firstFailing: null,
+    firstPassingAfter: null,
+  };
+
+  const firstPassingProbe = async (direction: -1 | 1, offsets: number[]): Promise<number | null> => {
+    for (const offset of offsets) {
+      const instant = failing + direction * offset;
+      if (!(await failsAt(instant))) return instant;
+    }
+    return null;
+  };
+
+  const passesADayAway = async (instant: number, isOnTheRightSide: (instant: number) => boolean): Promise<number | null> =>
+    isOnTheRightSide(instant) && !(await failsAt(instant)) ? instant : null;
+
+  const flipBetween = async (fails: number, passes: number): Promise<{ fails: number; passes: number }> => {
+    while (Math.abs(passes - fails) > MINUTE) {
+      const low = Math.min(fails, passes);
+      const high = Math.max(fails, passes);
+      let middle = onMinuteGrid((low + high) / 2);
+      if (middle <= low) middle += MINUTE;
+      if (middle >= high) break;
+      if (await failsAt(middle)) fails = middle;
+      else passes = middle;
+    }
+    return { fails, passes };
+  };
+
+  let stopped: Stopped | undefined;
+  try {
+    found.passingBefore = await firstPassingProbe(-1, HOUR_PROBES);
+    found.passingAfter = await firstPassingProbe(1, HOUR_PROBES);
+    if (found.passingBefore === null && found.passingAfter !== null) {
+      found.passingBefore = await passesADayAway(found.passingAfter - DAY, (instant) => instant < failing);
+    }
+    if (found.passingAfter === null && found.passingBefore !== null) {
+      found.passingAfter = await passesADayAway(found.passingBefore + DAY, (instant) => instant > failing);
+    }
+    found.passingBefore ??= await firstPassingProbe(-1, DAY_PROBES);
+    found.passingAfter ??= await firstPassingProbe(1, DAY_PROBES);
+    if (found.passingBefore !== null) found.firstFailing = (await flipBetween(failing, found.passingBefore)).fails;
+    if (found.passingAfter !== null) found.firstPassingAfter = (await flipBetween(failing, found.passingAfter)).passes;
+  } catch (error) {
+    if (!(error instanceof OutOfRuns)) throw error;
+    stopped = { step: 'window', reason: error.message };
+  }
+
+  const neitherSidePassed = found.passingBefore === null && found.passingAfter === null;
+  const window: FailingWindow = {
+    kind: !neitherSidePassed ? 'time-dependent' : stopped ? 'unknown' : 'zone-only',
+    zone: start.scenario.zone,
+    tick: start.scenario.tick,
+    firstFailingInstant: found.firstFailing,
+    firstPassingInstantAfter: found.firstPassingAfter,
+    underAMinute:
+      found.firstFailing !== null && found.firstPassingAfter !== null && found.firstPassingAfter - found.firstFailing <= MINUTE,
+    edgePrecision: state.slowestRunMs > SLOWEST_RUN_FOR_EXACT_EDGES ? 'coarse' : 'minute',
+  };
+  return { window, runs: state.runs, ...(stopped ? { stopped } : {}) };
+}
