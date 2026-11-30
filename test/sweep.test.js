@@ -1,0 +1,277 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { sweep } from '../dist/sweep.js';
+import { nodeTestAdapter } from '../dist/adapters/node-test.js';
+import { buildScenarios } from '../dist/scenarios.js';
+
+const SWEEP_DIR = fileURLToPath(new URL('./fixtures/node-sweep', import.meta.url));
+// Local 00:30 in each: Tokyo and Kolkata are still on the previous day in UTC, UTC isn't.
+const SCENARIOS = buildScenarios({ zones: ['UTC', 'Asia/Tokyo', 'Asia/Kolkata'], categories: ['early'], year: 2026 });
+
+// The fixture keeps "has this already failed once?" state in a folder, fresh for each sweep. The
+// baseline runs in this process's TZ at the real time, so pin TZ to UTC: on a machine ahead of
+// UTC at night, the Dandy check would already fail in the baseline and be excluded.
+async function sweepFixture(options = {}) {
+  const originalTZ = process.env.TZ;
+  process.env.SWEEP_STATE_DIR = mkdtempSync(path.join(tmpdir(), 'tzfuzz-sweep-state-'));
+  process.env.TZ = 'UTC';
+  try {
+    return await sweep(SWEEP_DIR, nodeTestAdapter, SCENARIOS, { year: 2026, ...options });
+  } finally {
+    delete process.env.SWEEP_STATE_DIR;
+    if (originalTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTZ;
+  }
+}
+
+const summary = (result) => ({
+  excluded: result.baseline.excluded.map((e) => [e.reason, e.test.id]),
+  newFailures: result.newFailures.map((f) => [f.scenario.id, f.test.id]),
+  unmatched: result.unmatched.map((u) => [u.scenario.id, u.test.id]),
+  errors: result.errors.map((e) => e.scenario.id),
+});
+
+test('sweep: each kind of test lands where it belongs', async () => {
+  const result = await sweepFixture();
+  assert.equal(result.baseline.comparable, 4);
+  assert.deepEqual(summary(result), {
+    excluded: [
+      ['failed', 'test/cases.test.js > always fails'],
+      // Passes normally, but the Date proxy's source text isn't "function Date()".
+      ["fails under tzfuzz's clock", 'test/cases.test.js > checks the source text of Date'],
+      ['flaky', 'test/cases.test.js > flaky in the baseline'],
+    ],
+    newFailures: [
+      ['Asia/Tokyo@early', 'test/cases.test.js > today in UTC is today locally'],
+      ['Asia/Tokyo@early', 'test/tokyo-crash.test.js > (file)'], // crashes at import, only in Tokyo
+      ['Asia/Kolkata@early', 'test/cases.test.js > fails once in Kolkata'],
+      ['Asia/Kolkata@early', 'test/cases.test.js > today in UTC is today locally'],
+    ],
+    // The name contains the fake date, so it can't be matched to the baseline.
+    unmatched: SCENARIOS.map((s) => [s.id, 'test/cases.test.js > works on Mon Jun 15 2026']),
+    errors: [],
+  });
+  assert.ok(result.newFailures.every((f) => f.zoneOverridden === false && f.failsAtRealTime === false));
+  assert.deepEqual(result.baseline.failsAtRealTime, []);
+  // TZ is UTC here, so local noon and UTC noon are the same.
+  assert.equal(result.stats.controlInstant, Date.UTC(2026, 5, 15, 12));
+  assert.equal(result.stats.runs, 2 + 1 + SCENARIOS.length);
+  assert.equal(result.stats.scenarioTimeoutMs, 60_000); // the fixture is fast, so the minimum
+  assert.deepEqual(result.environment, { node: process.version, tzdata: process.versions.tz ?? null });
+});
+
+test('sweep: the same result one run at a time and four at a time', async () => {
+  const one = await sweepFixture({ concurrency: 1 });
+  const four = await sweepFixture({ concurrency: 4 });
+  assert.deepEqual(summary(four), summary(one));
+});
+
+// A scripted runner, so ordering, errors and timeouts can be checked exactly and quickly.
+const passing = (id, extra = {}) => ({
+  id: `t.js > ${id}`, file: 't.js', name: id, suites: [], title: id, kind: 'test', status: 'passed', ...extra,
+});
+const runResult = (scenario, tests, extra = {}) => ({
+  scenario, status: 'ok', tests, exitCode: 0, durationMs: 10, output: '', warnings: [], zoneOverride: null, ...extra,
+});
+
+function scripted(byTarget, delays = {}) {
+  const calls = [];
+  const run = async (dir, adapter, target, options = {}) => {
+    const key = target === null ? 'baseline' : target.clockOnly ? 'control' : target.id;
+    calls.push({ key, options });
+    await sleep(delays[key] ?? 0);
+    return byTarget(key, target);
+  };
+  return { run, calls };
+}
+
+const [UTC, TOKYO, KOLKATA] = SCENARIOS;
+// Scripted sweeps don't start Node to find the control's instant.
+const NOON = Date.UTC(2026, 5, 15, 12);
+const SCRIPTED = { year: 2026, control: () => NOON };
+
+test('sweep: results are kept in scenario order however runs finish, and errors are never counted', async () => {
+  const { run } = scripted(
+    (key, target) => {
+      if (key === TOKYO.id) return runResult(target, [], { status: 'error', error: 'it crashed' });
+      if (key === KOLKATA.id) return runResult(target, [passing('a', { status: 'failed' }), passing('b', { status: 'failed' })]);
+      if (key === UTC.id) return runResult(target, [passing('a'), passing('b', { status: 'failed' })]);
+      return runResult(target, [passing('a'), passing('b')]);
+    },
+    // The first scenario finishes last.
+    { [UTC.id]: 60, [TOKYO.id]: 30, [KOLKATA.id]: 0 },
+  );
+  const progress = [];
+  const result = await sweep('/p', nodeTestAdapter, SCENARIOS, { ...SCRIPTED, concurrency: 3, run, onProgress: (p) => progress.push(p) });
+  assert.deepEqual(summary(result), {
+    excluded: [],
+    // UTC finishes last but comes first, because it's first in the scenario list.
+    newFailures: [[UTC.id, 't.js > b'], [KOLKATA.id, 't.js > a'], [KOLKATA.id, 't.js > b']],
+    unmatched: [],
+    errors: [TOKYO.id],
+  });
+  assert.deepEqual(result.errors[0].error, 'it crashed');
+  // Progress: both baselines, the control, then each scenario as it finishes.
+  assert.deepEqual(
+    progress.map((p) => [p.phase, p.done, p.total]),
+    [['baseline', 1, 2], ['baseline', 2, 2], ['control', 1, 1], ['scenario', 1, 3], ['scenario', 2, 3], ['scenario', 3, 3]],
+  );
+  assert.deepEqual(
+    progress.filter((p) => p.phase === 'scenario').map((p) => [p.scenario.id, p.newFailures]),
+    [[KOLKATA.id, 2], [TOKYO.id, 0], [UTC.id, 1]],
+  );
+});
+
+test('sweep: why each test is excluded', async () => {
+  const baselines = [
+    // 'once' is only in the first run. 'clock' passes both, but fails in the control below.
+    [passing('ok'), passing('broken', { status: 'failed' }), passing('flips'), passing('skip', { status: 'skipped' }), passing('once'), passing('clock')],
+    [passing('ok'), passing('broken', { status: 'failed' }), passing('flips', { status: 'failed' }), passing('skip'), passing('clock')],
+  ];
+  let baselineRuns = 0;
+  const { run } = scripted((key, target) => {
+    if (key === 'baseline') return runResult(target, baselines[baselineRuns++]);
+    if (key === 'control') return runResult(target, [passing('ok'), passing('clock', { status: 'failed' })]);
+    return runResult(target, [passing('ok')]);
+  });
+  const result = await sweep('/p', nodeTestAdapter, [UTC], { ...SCRIPTED, run });
+  assert.deepEqual(
+    result.baseline.excluded.map((e) => [e.test.title, e.reason]),
+    [['broken', 'failed'], ['clock', "fails under tzfuzz's clock"], ['flips', 'flaky'], ['once', 'flaky'], ['skip', 'skipped']],
+  );
+  assert.equal(result.baseline.comparable, 1); // only 'ok'
+});
+
+test('sweep: hook and file failures count unless they failed in the baseline too', async () => {
+  const hook = (status) => ({ ...passing('(hook)'), kind: 'hook', id: 't.js > (hook)', status });
+  const file = (status) => ({ ...passing('(file)'), kind: 'file', id: 'u.js > (file)', file: 'u.js', status });
+  const { run } = scripted((key, target) => {
+    if (key === 'baseline' || key === 'control') return runResult(target, [passing('a'), hook('failed')]);
+    return runResult(target, [passing('a'), hook('failed'), file('failed')]);
+  });
+  const result = await sweep('/p', nodeTestAdapter, [TOKYO], { ...SCRIPTED, run });
+  assert.deepEqual(result.newFailures.map((f) => f.test.id), ['u.js > (file)']); // the hook was already failing
+  assert.deepEqual(result.baseline.excluded.map((e) => [e.test.id, e.reason]), [['t.js > (hook)', 'failed']]);
+});
+
+test('sweep: a file that only fails to load under tzfuzz is excluded, with the reason kept', async () => {
+  const file = { ...passing('(file)'), kind: 'file', id: 'u.js > (file)', file: 'u.js', status: 'failed' };
+  const { run } = scripted((key, target) => {
+    if (key === 'baseline') return runResult(target, [passing('a'), passing('b', { file: 'u.js', id: 'u.js > b' })]);
+    return runResult(target, [passing('a'), file]); // the control and every scenario
+  });
+  const result = await sweep('/p', nodeTestAdapter, [TOKYO], { ...SCRIPTED, run });
+  assert.deepEqual(result.newFailures, []);
+  assert.deepEqual(result.baseline.excluded.map((e) => [e.test.id, e.reason]), [['u.js > (file)', "fails under tzfuzz's clock"]]);
+});
+
+test('sweep: zone overrides from the run are kept on each new failure', async () => {
+  const { run } = scripted((key, target) => {
+    if (key === 'baseline' || key === 'control') return runResult(target, [passing('a'), passing('b', { file: 'b.js', id: 'b.js > b' })]);
+    const failing = [passing('a', { status: 'failed' }), passing('b', { file: 'b.js', id: 'b.js > b', status: 'failed' })];
+    if (key === TOKYO.id) return runResult(target, failing, { zoneOverride: { scope: 'files', files: ['b.js'] } });
+    return runResult(target, failing, { zoneOverride: { scope: 'run' } });
+  });
+  const result = await sweep('/p', nodeTestAdapter, [TOKYO, KOLKATA], { ...SCRIPTED, run });
+  assert.deepEqual(
+    result.newFailures.map((f) => [f.scenario.id, f.test.id, f.zoneOverridden]),
+    [[TOKYO.id, 'b.js > b', true], [TOKYO.id, 't.js > a', false], [KOLKATA.id, 'b.js > b', true], [KOLKATA.id, 't.js > a', true]],
+  );
+});
+
+test('sweep: the scenario timeout follows the slower baseline, with a 60 s minimum', async () => {
+  for (const [baselineMs, want] of [[10, 60_000], [30_000, 150_000]]) {
+    const { run, calls } = scripted((key, target) => runResult(target, [passing('a')], { durationMs: key === 'baseline' ? baselineMs : 10 }));
+    const result = await sweep('/p', nodeTestAdapter, [UTC, TOKYO], { ...SCRIPTED, run });
+    assert.equal(result.stats.scenarioTimeoutMs, want);
+    assert.deepEqual(calls.filter((c) => c.key !== 'baseline' && c.key !== 'control').map((c) => c.options.timeoutMs), [want, want]);
+  }
+});
+
+test('sweep: throws when the baseline, the control or every scenario cannot run', async () => {
+  const failing = (which) =>
+    scripted((key, target) => (which(key) ? runResult(target, [], { status: 'error', error: 'boom' }) : runResult(target, [passing('a')]))).run;
+  await assert.rejects(sweep('/p', nodeTestAdapter, [UTC], { ...SCRIPTED, run: failing((k) => k === 'baseline') }), /didn't run normally \(without tzfuzz\): boom/);
+  await assert.rejects(sweep('/p', nodeTestAdapter, [UTC], { ...SCRIPTED, run: failing((k) => k === 'control') }), /can't run with tzfuzz's clock at all: boom/);
+  await assert.rejects(sweep('/p', nodeTestAdapter, [UTC, TOKYO], { ...SCRIPTED, run: failing((k) => k !== 'baseline' && k !== 'control') }), /every scenario run failed/);
+});
+
+test('sweep: bad options throw', async () => {
+  const { run } = scripted((key, target) => runResult(target, [passing('a')]));
+  await assert.rejects(sweep('/p', nodeTestAdapter, [], { ...SCRIPTED, run }), RangeError);
+  await assert.rejects(sweep('/p', nodeTestAdapter, [UTC]), /year must be a whole number/);
+  await assert.rejects(sweep('/p', nodeTestAdapter, [UTC], { run, control: () => NOON }), /year must be a whole number/);
+  for (const concurrency of [0, 1.5, -1]) {
+    await assert.rejects(sweep('/p', nodeTestAdapter, [UTC], { ...SCRIPTED, run, concurrency }), RangeError, String(concurrency));
+  }
+});
+
+test('sweep: the control runs at the instant control() gives for the year', async () => {
+  const { run, calls } = scripted((key, target) => runResult(target, [passing('a')]));
+  const asked = [];
+  const at = (dir, adapter, year) => (asked.push([dir, adapter.name, year]), 1234);
+  const result = await sweep('/p', nodeTestAdapter, [UTC], { year: 2031, run, control: at });
+  assert.deepEqual(asked, [['/p', 'node:test', 2031]]);
+  assert.equal(result.stats.controlInstant, 1234);
+  const control = calls.find((c) => c.key === 'control');
+  assert.ok(control);
+  assert.equal(result.stats.runs, 4);
+});
+
+// The baselines fail a test at the real time (say, 8pm in Tokyo); the control at midday passes it.
+function timeOfDay(controls) {
+  let controlRuns = 0;
+  return scripted((key, target) => {
+    if (key === 'baseline') return runResult(target, [passing('ok'), passing('dandy', { status: 'failed' })]);
+    if (key === 'control') return controls[controlRuns++](target);
+    return runResult(target, [passing('ok'), passing('dandy', { status: key === TOKYO.id ? 'failed' : 'passed' })]);
+  });
+}
+const controlWith = (dandy) => (target) =>
+  dandy === 'error' ? runResult(target, [], { status: 'error', error: 'boom' }) : runResult(target, [passing('ok'), passing('dandy', { status: dandy })]);
+
+test('sweep: a test failing only at the real time is compared against the control, and marked', async () => {
+  const { run, calls } = timeOfDay([controlWith('passed'), controlWith('passed')]);
+  const progress = [];
+  const result = await sweep('/p', nodeTestAdapter, [UTC, TOKYO], { ...SCRIPTED, run, onProgress: (p) => progress.push(p) });
+  assert.deepEqual(result.baseline.failsAtRealTime.map((t) => t.id), ['t.js > dandy']);
+  assert.deepEqual(result.baseline.excluded, []);
+  assert.equal(result.baseline.comparable, 2);
+  assert.deepEqual(result.newFailures.map((f) => [f.scenario.id, f.test.id, f.failsAtRealTime]), [[TOKYO.id, 't.js > dandy', true]]);
+  // A second control run checks it, so 2 + 2 + 2 runs.
+  assert.equal(calls.filter((c) => c.key === 'control').length, 2);
+  assert.equal(result.stats.runs, 6);
+  assert.deepEqual(progress.filter((p) => p.phase === 'control').map((p) => [p.done, p.total]), [[1, 1], [2, 2]]);
+});
+
+test('sweep: a test failing at the real time is "failed" unless it passes both control runs', async () => {
+  for (const controls of [
+    [controlWith('failed')], // fails everywhere: really broken, and no second control run
+    [controlWith('passed'), controlWith('failed')], // passed only once: maybe flaky
+    [controlWith('passed'), controlWith('error')], // the second control didn't run
+  ]) {
+    const { run, calls } = timeOfDay(controls);
+    const result = await sweep('/p', nodeTestAdapter, [UTC, TOKYO], { ...SCRIPTED, run });
+    assert.deepEqual(result.baseline.excluded.map((e) => [e.test.id, e.reason]), [['t.js > dandy', 'failed']]);
+    assert.deepEqual(result.baseline.failsAtRealTime, []);
+    assert.deepEqual(result.newFailures, []);
+    assert.equal(calls.filter((c) => c.key === 'control').length, controls.length);
+  }
+});
+
+test('sweep: only the real baselines decide whether a failing test is unmatched', async () => {
+  // A dated name: in the control (June 15) it matches the scenarios' name, not the baseline's.
+  const { run } = scripted((key, target) => {
+    if (key === 'baseline') return runResult(target, [passing('ok'), passing('on Nov 30')]);
+    if (key === 'control') return runResult(target, [passing('ok'), passing('on Jun 15', { status: 'failed' })]);
+    return runResult(target, [passing('ok'), passing('on Jun 15', { status: 'failed' })]);
+  });
+  const result = await sweep('/p', nodeTestAdapter, [TOKYO], { ...SCRIPTED, run });
+  assert.deepEqual(result.unmatched.map((u) => u.test.id), ['t.js > on Jun 15']);
+  assert.deepEqual(result.newFailures, []);
+});

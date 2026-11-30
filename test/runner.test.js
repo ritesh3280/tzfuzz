@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { namePattern } from '../dist/adapters/types.js';
-import { scenarioEnv, runScenario } from '../dist/runner.js';
+import { scenarioEnv, runScenario, controlInstant } from '../dist/runner.js';
 import { parseScript } from '../dist/adapters/script.js';
 import { nodeTestAdapter, nodeTestCommand } from '../dist/adapters/node-test.js';
 import { buildScenarios } from '../dist/scenarios.js';
@@ -315,4 +315,60 @@ test('the node:test reporter records a file-level result only when the file fail
   assert.ok(raw.length > 0);
   assert.deepEqual(raw.filter((r) => r.kind === 'file'), []);
   assert.deepEqual(raw.map((r) => r.title), [target.title]);
+});
+
+test('scenarioEnv: a clock-only run has the fake clock but keeps the baseline’s zone', () => {
+  const clockOnly = { clockOnly: true, instant: 1_700_000_000_000, tick: true };
+  const env = scenarioEnv(clockOnly, { TZ: 'Europe/Paris' }, {}, '/tmp/zone-report.jsonl');
+  assert.equal(env.TZ, 'Europe/Paris');
+  assert.equal(env.TZFUZZ_NOW, '1700000000000');
+  assert.equal(env.TZFUZZ_TICK, '1');
+  assert.equal(env.NODE_OPTIONS, `--import ${REGISTER}`);
+  // No scenario zone, so nothing to check against.
+  assert.equal(env.TZFUZZ_ZONE, undefined);
+  assert.equal(env.TZFUZZ_REPORT, undefined);
+  // A TZ set by the test script itself is kept too, exactly as in the baseline.
+  assert.equal(scenarioEnv(clockOnly, { TZ: 'Europe/Paris' }, { TZ: 'UTC' }).TZ, 'UTC');
+  assert.equal(scenarioEnv(clockOnly, {}).TZ, undefined);
+});
+
+test('controlInstant: halfway between local noon and UTC noon on June 15, in the TZ the script or the user sets', () => {
+  const adapterWith = (env) => ({ name: 'fake', detect: () => true, command: () => ({ args: [], env }), parse: () => [] });
+  const dir = process.cwd();
+  const at = (env) => new Date(controlInstant(dir, adapterWith(env), 2026)).toISOString();
+  // Including TZ values Intl can't name but Date still uses.
+  for (const [tz, utc] of [
+    ['Asia/Tokyo', '2026-06-15T07:30:00.000Z'], // 16:30 local
+    [':Europe/Paris', '2026-06-15T11:00:00.000Z'],
+    ['asia/tokyo', '2026-06-15T07:30:00.000Z'],
+    ['Pacific/Pago_Pago', '2026-06-15T17:30:00.000Z'], // 06:30 local
+    ['Pacific/Kiritimati', '2026-06-15T05:00:00.000Z'], // 19:00 local: local noon would be June 14 in UTC
+    ['Pacific/Chatham', '2026-06-15T05:37:30.000Z'], // +12:45
+  ]) {
+    if (tz === 'asia/tokyo' && process.platform !== 'darwin') continue; // only macOS resolves it case-insensitively
+    assert.equal(at({ TZ: tz }), utc, tz);
+  }
+  // In every zone, the local date and the UTC date agree, and both clocks are 5+ hours from midnight.
+  for (const zone of Intl.supportedValuesOf('timeZone').filter((z, i) => i % 15 === 0).concat(['Pacific/Kiritimati', 'Etc/GMT+12', 'Etc/GMT-14'])) {
+    const instant = controlInstant(dir, adapterWith({ TZ: zone }), 2026);
+    const local = new Intl.DateTimeFormat('en-CA', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(instant);
+    const part = (type) => local.find((p) => p.type === type).value;
+    const utc = new Date(instant);
+    assert.equal(`${part('year')}-${part('month')}-${part('day')}`, utc.toISOString().slice(0, 10), zone);
+    for (const minutes of [Number(part('hour')) * 60 + Number(part('minute')), utc.getUTCHours() * 60 + utc.getUTCMinutes()]) {
+      assert.ok(minutes >= 5 * 60 && minutes <= 19 * 60, `${zone}: ${minutes} minutes after midnight`);
+    }
+  }
+  // No TZ in the script: the user's own.
+  const originalTZ = process.env.TZ;
+  process.env.TZ = 'America/St_Johns'; // -2:30 in June
+  try {
+    assert.equal(at({}), '2026-06-15T13:15:00.000Z');
+    // The script's TZ wins over the user's.
+    assert.equal(at({ TZ: 'UTC' }), '2026-06-15T12:00:00.000Z');
+  } finally {
+    if (originalTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTZ;
+  }
+  assert.throws(() => controlInstant(dir, adapterWith({}), 2026.5), RangeError);
 });

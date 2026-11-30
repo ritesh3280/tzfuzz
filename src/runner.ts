@@ -11,9 +11,22 @@ const REGISTER_URL = new URL('./clock/register.js', import.meta.url).href;
 const INHERITED_REGISTER = /(^|\s)--import[=\s]+\S*\/dist\/clock\/register\.js(?=\s|$)/g;
 const OUTPUT_TAIL = 64 * 1024;
 
+/**
+ * A clock-only run: the fake clock at `instant`, but the baseline's own zone (the user's TZ, or the
+ * one the test script sets). Separates "breaks under tzfuzz" from "breaks in another zone".
+ */
+export interface ClockOnly {
+  clockOnly: true;
+  instant: number;
+  tick: boolean;
+}
+
+/** What a run tests: a scenario, the clock alone, or nothing at all (null: the baseline). */
+export type RunTarget = Scenario | ClockOnly | null;
+
 export interface RunResult {
   /** null for the baseline: no fake clock, the project's own TZ. */
-  scenario: Scenario | null;
+  scenario: RunTarget;
   /** 'error' when the run produced no usable results: a crash, a timeout, or no tests. */
   status: 'ok' | 'error';
   tests: TestResult[];
@@ -36,10 +49,11 @@ export interface RunResult {
 /**
  * The environment for one run. Starts from `base` minus anything a parent tzfuzz run left in it,
  * adds the test script's own variables and CI=1, and for a scenario sets the zone and the fake
- * clock. The baseline (null) gets no clock and keeps the script's or the user's TZ.
+ * clock. The baseline (null) gets no clock and keeps the script's or the user's TZ. A clock-only
+ * run gets the fake clock but keeps that same TZ, and has no zone to check.
  */
 export function scenarioEnv(
-  scenario: Scenario | null,
+  scenario: RunTarget,
   base: NodeJS.ProcessEnv,
   scriptEnv: Record<string, string> = {},
   /** Where the register reports the project changing TZ. */
@@ -59,10 +73,10 @@ export function scenarioEnv(
     else delete env.NODE_OPTIONS;
     return env;
   }
-  env.TZ = scenario.zone;
   env.TZFUZZ_NOW = String(scenario.instant);
   env.TZFUZZ_TICK = scenario.tick ? '1' : '0';
-  if (zoneReport) {
+  if (!('clockOnly' in scenario)) env.TZ = scenario.zone;
+  if (zoneReport && !('clockOnly' in scenario)) {
     env.TZFUZZ_ZONE = scenario.zone;
     env.TZFUZZ_REPORT = zoneReport;
   }
@@ -186,6 +200,32 @@ function zoneOverrideOf(reports: ZoneReport[], dir: string, tests: TestResult[])
   };
 }
 
+/**
+ * The instant for the clock control: on June 15 of `year`, halfway between noon in the project's
+ * own zone and noon UTC. Both clocks are then at least 5 hours from midnight, even at UTC+14, so
+ * bugs that mix up local and UTC dates can't fire. Local noon alone isn't enough: in Kiritimati it
+ * is 22:00 UTC the day before.
+ *
+ * The zone is the one the tests run in without tzfuzz: the user's TZ, or the one the test script
+ * sets. Asks a Node process with the baseline's environment, because only Date knows: Intl reports
+ * no zone for TZ values such as "asia/tokyo", which Date still uses.
+ */
+export function controlInstant(dir: string, adapter: Adapter, year: number): number {
+  if (!Number.isInteger(year)) throw new RangeError(`tzfuzz: year must be a whole number, got ${year}`);
+  const { env: scriptEnv } = adapter.command({ dir, resultsFile: path.join(tmpdir(), 'tzfuzz-unused.json') });
+  const env = scenarioEnv(null, process.env, scriptEnv);
+  const code = `process.stdout.write('\\ntzfuzz-noon:' + new Date(${year}, 5, 15, 12).getTime())`;
+  const probe = spawnSync(process.execPath, ['-e', code], { cwd: dir, env, encoding: 'utf8', timeout: 30_000, windowsHide: true });
+  // Anything the project preloads through NODE_OPTIONS may print first, so look for our line.
+  const found = /tzfuzz-noon:(-?\d+)/.exec(probe.stdout ?? '');
+  if (!found) {
+    throw new Error(`tzfuzz: could not start Node with the project's environment: ${(probe.stderr || probe.error?.message || 'no output').trim()}`);
+  }
+  const localNoon = Number(found[1]);
+  // Whole minutes apart (offsets are), so the midpoint is a whole number of milliseconds.
+  return (localNoon + Date.UTC(year, 5, 15, 12)) / 2;
+}
+
 export interface RunOptions {
   /** Default 10 minutes. */
   timeoutMs?: number;
@@ -204,7 +244,7 @@ export interface RunOptions {
 export async function runScenario(
   dir: string,
   adapter: Adapter,
-  scenario: Scenario | null,
+  scenario: RunTarget,
   { timeoutMs = 10 * 60_000, only }: RunOptions = {},
 ): Promise<RunResult> {
   const started = performance.now();
