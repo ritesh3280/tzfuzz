@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -77,24 +77,53 @@ interface Exit {
   output: string;
 }
 
+// Runs that are still going, so they can be killed if tzfuzz itself exits.
+const active = new Set<ChildProcess>();
+process.on('exit', () => {
+  for (const child of active) killTree(child);
+});
+
+/**
+ * Kills a run and everything it started. Each run is its own process group, because killing only
+ * the runner left node:test's per-file child running forever. A grandchild that calls setsid
+ * leaves the group and survives (rare for test runners). The Windows branch is untested.
+ */
+function killTree(child: ChildProcess): void {
+  if (child.pid === undefined) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // The group is already gone.
+  }
+}
+
 function run(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Exit> {
   return new Promise((resolve) => {
     let output = '';
     let timedOut = false;
-    const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    // detached: its own process group. windowsHide: on Windows, detached would otherwise open a
+    // console window for every run.
+    const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true });
+    active.add(child);
     const keep = (chunk: string) => {
       output = (output + chunk).slice(-OUTPUT_TAIL);
     };
     child.stdout.setEncoding('utf8').on('data', keep);
     child.stderr.setEncoding('utf8').on('data', keep);
-    // TODO(part 3): kill the whole process tree, not just the runner.
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGKILL');
+      killTree(child);
     }, timeoutMs);
     child.on('error', (error) => keep(`\ntzfuzz: could not start the runner: ${error.message}\n`));
     child.on('close', (exitCode) => {
       clearTimeout(timer);
+      active.delete(child);
+      // Anything the run left behind, such as a server a test started and never stopped.
+      killTree(child);
       resolve({ exitCode, timedOut, output });
     });
   });
@@ -160,6 +189,11 @@ function zoneOverrideOf(reports: ZoneReport[], dir: string, tests: TestResult[])
 export interface RunOptions {
   /** Default 10 minutes. */
   timeoutMs?: number;
+  /**
+   * Re-run just this result from an earlier run. The returned tests are only this one (matched by
+   * id), or the run is an error if it's missing.
+   */
+  only?: TestResult;
 }
 
 /**
@@ -171,14 +205,14 @@ export async function runScenario(
   dir: string,
   adapter: Adapter,
   scenario: Scenario | null,
-  { timeoutMs = 10 * 60_000 }: RunOptions = {},
+  { timeoutMs = 10 * 60_000, only }: RunOptions = {},
 ): Promise<RunResult> {
   const started = performance.now();
   const tmp = await mkdtemp(path.join(tmpdir(), 'tzfuzz-'));
   try {
     const resultsFile = path.join(tmp, 'results.json');
     const zoneReport = path.join(tmp, 'zone-report.jsonl');
-    const command = adapter.command({ dir, resultsFile });
+    const command = adapter.command({ dir, resultsFile, only });
     const env = scenarioEnv(scenario, process.env, command.env, zoneReport);
     const { exitCode, timedOut, output } = await run(command.args, dir, env, timeoutMs);
     const reports = await readZoneReports(zoneReport);
@@ -197,6 +231,13 @@ export async function runScenario(
       tests = finishResults(adapter.parse(resultsFile, dir), dir);
     } catch (error) {
       return failed(`no usable results (exit code ${exitCode}): ${(error as Error).message}`);
+    }
+    if (only) {
+      // Name and file filters can also run duplicates, same-named tests elsewhere, and whole files
+      // for hooks: keep only the target.
+      const target = tests.find((t) => t.id === only.id);
+      if (!target) return failed(`test not found in the re-run: ${only.id}`);
+      tests = [target];
     }
     if (tests.length === 0) return failed(`no tests ran (exit code ${exitCode})`);
     return { ...done, status: 'ok', tests, ...zoneOverrideOf(reports, dir, tests) };

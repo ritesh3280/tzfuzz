@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { parseScript, readTestScript } from './script.js';
-import type { Adapter, CommandSpec, RawResult, TestStatus } from './types.js';
+import { namePattern, type Adapter, type CommandSpec, type RawResult, type TestResult, type TestStatus } from './types.js';
 
 export interface VitestInstall {
   /** Absolute path to vitest.mjs. */
@@ -58,7 +58,10 @@ const UPDATE_VALUES = new Set(['true', 'false', 'new', 'all', 'none']);
 // Removed together with anything after a dot or `=`: tzfuzz sets coverage and the test order itself.
 const REMOVED_PREFIXES = ['--coverage', '--no-coverage', '--outputFile.', '--sequence'];
 
-function withoutRemovedFlags(args: string[]): string[] {
+// Also removed for a single-test re-run: Vitest throws if -t is given twice.
+const NAME_FILTERS: [string, boolean][] = [['-t', true], ['--testNamePattern', true]];
+
+function withoutRemovedFlags(args: string[], extra: [string, boolean][] = []): string[] {
   const kept: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -75,7 +78,7 @@ function withoutRemovedFlags(args: string[]): string[] {
       if (arg === '--changed' && i + 1 < args.length && !args[i + 1].startsWith('-')) i++;
       continue;
     }
-    const removed = REMOVED_FLAGS.find(([flag]) => arg === flag || arg.startsWith(`${flag}=`));
+    const removed = [...REMOVED_FLAGS, ...extra].find(([flag]) => arg === flag || arg.startsWith(`${flag}=`));
     if (!removed) {
       kept.push(arg);
       continue;
@@ -92,8 +95,16 @@ function withoutRemovedFlags(args: string[]): string[] {
  * The command for a Vitest script. The script's own args are kept (for example `--config`),
  * minus flags tzfuzz sets itself. No `--update`: its meaning changed between versions, and CI=1
  * already stops snapshot writes. `--no-fsModuleCache` only exists from Vitest 5.
+ * A re-run of one test (`only`) is narrowed by name (-t) and by file: Vitest takes file filters
+ * anywhere in the args, so only the target's file loads. A hook or file result has no name to
+ * filter on, so its whole file runs.
  */
-export function vitestCommand(script: string, resultsFile: string, vitest: Pick<VitestInstall, 'bin' | 'major'>): CommandSpec {
+export function vitestCommand(
+  script: string,
+  resultsFile: string,
+  vitest: Pick<VitestInstall, 'bin' | 'major'>,
+  only?: Pick<TestResult, 'kind' | 'suites' | 'title' | 'file'>,
+): CommandSpec {
   const { env, command, args } = parseScript(script);
   if (!isVitest(command)) {
     throw new Error(`tzfuzz: the test script isn't "vitest …": ${JSON.stringify(script)}`);
@@ -107,7 +118,7 @@ export function vitestCommand(script: string, resultsFile: string, vitest: Pick<
     args: [
       vitest.bin,
       'run',
-      ...withoutRemovedFlags(rest),
+      ...withoutRemovedFlags(rest, only ? NAME_FILTERS : []),
       '--reporter=json',
       `--outputFile=${resultsFile}`,
       // Forks, so the clock is installed: the vmThreads and vmForks pools have their own Date.
@@ -119,6 +130,8 @@ export function vitestCommand(script: string, resultsFile: string, vitest: Pick<
       '--sequence.shuffle=false', // ids for repeated names depend on the order
       '--no-cache', // the results cache is one shared file, and parallel runs would fight over it
       ...(vitest.major >= 5 ? ['--no-fsModuleCache'] : []),
+      ...(only?.kind === 'test' ? ['-t', namePattern(only)] : []),
+      ...(only ? [only.file] : []),
     ],
     env,
   };
@@ -151,19 +164,27 @@ export function parseVitestReport(json: string): RawResult[] {
   for (const file of report.testResults) {
     const tests = file.assertionResults ?? [];
     for (const test of tests) {
-      const name = test.fullName ?? [...(test.ancestorTitles ?? []), test.title].join(' ');
+      const suites = test.ancestorTitles ?? [];
       const status = STATUS[test.status] ?? 'failed';
       const message =
         status !== 'failed' ? undefined : (test.failureMessages?.[0] ?? `Vitest reported status "${test.status}"`).slice(0, MAX_MESSAGE);
-      results.push({ file: file.name, name, status, ...(message === undefined ? {} : { message }) });
+      results.push({
+        file: file.name,
+        name: [...suites, test.title].join(' '),
+        suites,
+        title: test.title,
+        kind: 'test',
+        status,
+        ...(message === undefined ? {} : { message }),
+      });
     }
     if (file.status !== 'failed' || tests.some((t) => STATUS[t.status] === 'failed' || !(t.status in STATUS))) continue;
     // The file failed but none of its tests did. With no tests, it failed to load. Otherwise a hook
     // failed: Vitest doesn't list hook errors per test, and keeps a message only for file-level hooks.
     results.push(
       tests.length === 0
-        ? { file: file.name, name: '(file)', status: 'failed', message: (file.message || 'failed to load').slice(0, MAX_MESSAGE) }
-        : { file: file.name, name: '(hook)', status: 'failed', message: (file.message || "a hook failed (Vitest's report doesn't say which)").slice(0, MAX_MESSAGE) },
+        ? { file: file.name, name: '(file)', suites: [], title: '(file)', kind: 'file', status: 'failed', message: (file.message || 'failed to load').slice(0, MAX_MESSAGE) }
+        : { file: file.name, name: '(hook)', suites: [], title: '(hook)', kind: 'hook', status: 'failed', message: (file.message || "a hook failed (Vitest's report doesn't say which)").slice(0, MAX_MESSAGE) },
     );
   }
   return results;
@@ -180,8 +201,8 @@ export const vitestAdapter: Adapter = {
     }
   },
 
-  command({ dir, resultsFile }) {
-    return vitestCommand(readTestScript(dir), resultsFile, findVitest(dir));
+  command({ dir, resultsFile, only }) {
+    return vitestCommand(readTestScript(dir), resultsFile, findVitest(dir), only);
   },
 
   parse(resultsFile) {

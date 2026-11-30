@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { vitestAdapter, vitestCommand, findVitest, parseVitestReport } from '../dist/adapters/vitest.js';
 import { detectAdapter } from '../dist/adapters/index.js';
+import { namePattern } from '../dist/adapters/types.js';
 import { runScenario } from '../dist/runner.js';
 import { buildScenarios } from '../dist/scenarios.js';
 
@@ -98,16 +99,19 @@ test('parseVitestReport: statuses, names, load failures and hook failures', () =
       { name: '/p/empty.test.js', status: 'passed', assertionResults: [] },
     ],
   };
+  const r = (file, suites, title, kind, status, message) => ({
+    file, name: [...suites, title].join(' '), suites, title, kind, status, ...(message === undefined ? {} : { message }),
+  });
   assert.deepEqual(parseVitestReport(JSON.stringify(report)), [
-    { file: '/p/a.test.js', name: 'labs open', status: 'passed' },
-    { file: '/p/a.test.js', name: 'broken', status: 'failed', message: 'Error: no' },
-    { file: '/p/a.test.js', name: 'skipped', status: 'skipped' },
-    { file: '/p/a.test.js', name: 'pending', status: 'skipped' },
-    { file: '/p/a.test.js', name: 'todo', status: 'skipped' },
-    { file: '/p/a.test.js', name: 'disabled', status: 'skipped' },
-    { file: '/p/load.test.js', name: '(file)', status: 'failed', message: 'broken at import' },
-    { file: '/p/hook.test.js', name: 'ok', status: 'passed' },
-    { file: '/p/hook.test.js', name: '(hook)', status: 'failed', message: "a hook failed (Vitest's report doesn't say which)" },
+    r('/p/a.test.js', ['labs'], 'open', 'test', 'passed'),
+    r('/p/a.test.js', [], 'broken', 'test', 'failed', 'Error: no'),
+    r('/p/a.test.js', [], 'skipped', 'test', 'skipped'),
+    r('/p/a.test.js', [], 'pending', 'test', 'skipped'),
+    r('/p/a.test.js', [], 'todo', 'test', 'skipped'),
+    r('/p/a.test.js', [], 'disabled', 'test', 'skipped'),
+    r('/p/load.test.js', [], '(file)', 'file', 'failed', 'broken at import'),
+    r('/p/hook.test.js', [], 'ok', 'test', 'passed'),
+    r('/p/hook.test.js', [], '(hook)', 'hook', 'failed', "a hook failed (Vitest's report doesn't say which)"),
   ]);
   assert.throws(() => parseVitestReport('{}'), /no "testResults"/);
 });
@@ -176,4 +180,39 @@ test('runScenario with Vitest: a project that pins TZ is reported for the whole 
     assert.deepEqual(run.zoneOverride, { scope: 'run' }, name);
     assert.deepEqual(run.warnings, ['the project sets TZ to "UTC" during the run, so tests ran in "UTC" instead of "Asia/Tokyo"'], name);
   }
+});
+
+// Re-running single results (`only`).
+
+test('vitestCommand with only: -t and the file filter, with the script’s own -t removed', () => {
+  const target = { kind: 'test', suites: ['labs'], title: 'open', file: 'test/a.test.js' };
+  const { args } = vitestCommand('vitest run -t keep --testNamePattern=also --config c.ts', '/r.json', V5, target);
+  assert.deepEqual(args, ['/v/vitest.mjs', 'run', '--config', 'c.ts', ...OURS, '--no-fsModuleCache', '-t', namePattern(target), 'test/a.test.js']);
+  // A hook result has no name to filter on: its whole file runs.
+  const hook = vitestCommand('vitest run', '/r.json', V5, { kind: 'hook', suites: [], title: '(hook)', file: 'test/h.test.js' });
+  assert.deepEqual(hook.args.slice(-2), ['--no-fsModuleCache', 'test/h.test.js']);
+  // A normal run keeps the script's own -t.
+  assert.deepEqual(vitestCommand('vitest run -t keep', '/r.json', V5).args.slice(2, 4), ['-t', 'keep']);
+});
+
+test('runScenario with only: each Vitest result re-runs on its own', async () => {
+  // The fixture's script has its own `-t .`, so a re-run must remove it or Vitest throws.
+  const dir = fixture('vitest-only');
+  const full = await runScenario(dir, vitestAdapter, scenario('UTC'));
+  assert.equal(full.status, 'ok', full.error);
+  assert.deepEqual(full.tests.map((t) => t.id).sort(), [
+    'test/a.test.js > labs (2026) [eu] parses 2026-03-10 at 00:00 *exactly*? $5 + tax.',
+    'test/a.test.js > same name',
+    'test/a.test.js > same name #2',
+    'test/b.test.js > same name',
+  ]);
+  for (const target of full.tests) {
+    const one = await runScenario(dir, vitestAdapter, scenario('UTC'), { only: target });
+    assert.equal(one.status, 'ok', `${target.id}: ${one.error}`);
+    assert.deepEqual(one.tests.map((t) => [t.id, t.status]), [[target.id, target.status]]);
+  }
+  const hookRun = await runScenario(fixture('vitest-basic'), vitestAdapter, scenario('UTC'));
+  const hook = hookRun.tests.find((t) => t.kind === 'hook');
+  const one = await runScenario(fixture('vitest-basic'), vitestAdapter, scenario('UTC'), { only: hook });
+  assert.deepEqual(one.tests.map((t) => [t.id, t.status]), [['test/hook.test.js > (hook)', 'failed']]);
 });

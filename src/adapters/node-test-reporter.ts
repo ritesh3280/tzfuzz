@@ -1,7 +1,7 @@
 // A node:test reporter. tzfuzz loads it with --test-reporter and points --test-reporter-destination
 // at a results file, which gets one JSON document: { tests: RawResult[] }.
 import path from 'node:path';
-import type { RawResult } from './types.js';
+import type { RawResult, ResultKind, TestStatus } from './types.js';
 
 interface ReporterEvent {
   type: string;
@@ -9,6 +9,8 @@ interface ReporterEvent {
     name: string;
     nesting: number;
     file?: string;
+    /** For test:stderr. */
+    message?: string;
     skip?: unknown;
     todo?: unknown;
     details?: {
@@ -20,6 +22,8 @@ interface ReporterEvent {
 }
 
 const MAX_MESSAGE = 4000;
+// What Node says when a file fails to load. The real error is in that file's stderr.
+const GENERIC_FILE_FAILURE = 'test failed';
 
 function messageOf(error: { message?: string; cause?: unknown } | undefined): string {
   // node:test wraps the thrown error; the real one is the cause.
@@ -35,10 +39,19 @@ const isTheFile = (name: string, file: string | undefined) => file !== undefined
 export default async function* tzfuzzReporter(source: AsyncIterable<ReporterEvent>): AsyncGenerator<string> {
   // Per file: the names of the suites and tests that are open at each nesting level.
   const open = new Map<string, string[]>();
+  // Per file: the end of what it wrote to stderr, to explain a file that failed to load.
+  const stderr = new Map<string, string>();
   const tests: RawResult[] = [];
+  const record = (file: string, suites: string[], title: string, kind: ResultKind, status: TestStatus, message?: string) =>
+    tests.push({ file, name: [...suites, title].join(' '), suites, title, kind, status, ...(message === undefined ? {} : { message }) });
 
   for await (const { type, data } of source) {
-    const file = data.file ?? '';
+    // Node labels one file both ways: test:stderr relative to the project, the others absolute.
+    const file = data.file === undefined ? '' : path.resolve(data.file);
+    if (type === 'test:stderr') {
+      stderr.set(file, ((stderr.get(file) ?? '') + (data.message ?? '')).slice(-MAX_MESSAGE));
+      continue;
+    }
     if (type === 'test:start') {
       const stack = open.get(file) ?? [];
       stack.length = data.nesting;
@@ -49,23 +62,32 @@ export default async function* tzfuzzReporter(source: AsyncIterable<ReporterEven
     if (type !== 'test:pass' && type !== 'test:fail') continue;
 
     const ancestors = (open.get(file) ?? []).slice(0, data.nesting);
-    const fullName = [...ancestors, data.name].join(' ');
     const error = data.details?.error;
 
     // A hook failed. Record it on its own: after an `after` hook fails, every test still passes.
     if (error?.failureType === 'hookFailed') {
       const atFileLevel = data.details?.type === undefined && isTheFile(data.name, data.file);
-      tests.push({ file, name: atFileLevel ? '(file hook)' : `${fullName} (hook)`, status: 'failed', message: messageOf(error) });
+      if (atFileLevel) record(file, [], '(file hook)', 'hook', 'failed', messageOf(error));
+      else record(file, [...ancestors, data.name], '(hook)', 'hook', 'failed', messageOf(error));
       continue;
     }
     // Suites pass or fail because of their tests, which are recorded themselves.
     if (data.details?.type !== 'test') continue;
 
     const status = data.skip || data.todo ? 'skipped' : type === 'test:pass' ? 'passed' : 'failed';
-    // A file that fails to load is reported as one test named after the file.
-    const name = data.nesting === 0 && isTheFile(data.name, data.file) ? '(file)' : fullName;
-    tests.push({ file, name, status, ...(status === 'failed' ? { message: messageOf(error) } : {}) });
+    // A file that fails to load is reported as one test named after the file. So is a file where
+    // nothing matched a name filter, which passes and means nothing, so only failures are kept.
+    if (data.nesting === 0 && isTheFile(data.name, data.file)) {
+      if (status === 'failed') record(file, [], '(file)', 'file', 'failed', messageOf(error));
+      continue;
+    }
+    record(file, ancestors, data.name, 'test', status, status === 'failed' ? messageOf(error) : undefined);
   }
 
+  // A file that failed to load: Node's message is generic, the real error went to its stderr.
+  for (const result of tests) {
+    const written = stderr.get(result.file)?.trim();
+    if (result.kind === 'file' && result.message === GENERIC_FILE_FAILURE && written) result.message = written;
+  }
   yield JSON.stringify({ tests });
 }

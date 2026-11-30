@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { parseScript, readTestScript } from './script.js';
-import type { Adapter, CommandSpec, RawResult } from './types.js';
+import { namePattern, type Adapter, type CommandSpec, type RawResult, type TestResult } from './types.js';
 
 const REPORTER_URL = new URL('./node-test-reporter.js', import.meta.url).href;
 
@@ -16,10 +16,13 @@ const REMOVED_FLAGS: [string, boolean][] = [
   ['--test-shard', true], // runs only part of the suite
 ];
 
-function withoutRemovedFlags(args: string[]): string[] {
+// Also removed for a single-test re-run, so the script's own name filter can't widen it.
+const NAME_FILTER: [string, boolean] = ['--test-name-pattern', true];
+
+function withoutRemovedFlags(args: string[], extra: [string, boolean][] = []): string[] {
   const kept: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    const removed = REMOVED_FLAGS.find(([flag]) => args[i] === flag || args[i].startsWith(`${flag}=`));
+    const removed = [...REMOVED_FLAGS, ...extra].find(([flag]) => args[i] === flag || args[i].startsWith(`${flag}=`));
     if (!removed) {
       kept.push(args[i]);
       continue;
@@ -33,16 +36,23 @@ function withoutRemovedFlags(args: string[]): string[] {
 const isNode = (command: string) => /(^|[\\/])node(\.exe)?$/.test(command);
 
 /**
- * The command for a node:test script. tzfuzz's reporter flags go first: Node only reads options
- * that come before the first test pattern, so this never needs to tell flags from patterns.
+ * The command for a node:test script. tzfuzz's flags go first: Node only reads options that come
+ * before the first test pattern, so this never needs to tell flags from patterns. That's also why
+ * a re-run of one test (`only`) is narrowed by name but not by file: every file still loads.
+ * A hook or file result has no name to filter on, so the whole suite runs.
  */
-export function nodeTestCommand(script: string, resultsFile: string): CommandSpec {
+export function nodeTestCommand(script: string, resultsFile: string, only?: Pick<TestResult, 'kind' | 'suites' | 'title'>): CommandSpec {
   const { env, command, args } = parseScript(script);
   if (!isNode(command) || !args.includes('--test')) {
     throw new Error(`tzfuzz: the test script isn't "node … --test …": ${JSON.stringify(script)}`);
   }
   return {
-    args: [`--test-reporter=${REPORTER_URL}`, `--test-reporter-destination=${resultsFile}`, ...withoutRemovedFlags(args)],
+    args: [
+      `--test-reporter=${REPORTER_URL}`,
+      `--test-reporter-destination=${resultsFile}`,
+      ...(only?.kind === 'test' ? [`--test-name-pattern=${namePattern(only)}`] : []),
+      ...withoutRemovedFlags(args, only ? [NAME_FILTER] : []),
+    ],
     env,
   };
 }
@@ -59,8 +69,8 @@ export const nodeTestAdapter: Adapter = {
     }
   },
 
-  command({ dir, resultsFile }) {
-    return nodeTestCommand(readTestScript(dir), resultsFile);
+  command({ dir, resultsFile, only }) {
+    return nodeTestCommand(readTestScript(dir), resultsFile, only);
   },
 
   parse(resultsFile) {

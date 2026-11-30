@@ -2,12 +2,22 @@ import path from 'node:path';
 
 export type TestStatus = 'passed' | 'failed' | 'skipped';
 
+/**
+ * What a result is. 'test': a real test. 'hook': a hook that failed (its tests may all have
+ * passed). 'file': a file that failed to load. Only a 'test' can be re-run on its own.
+ */
+export type ResultKind = 'test' | 'hook' | 'file';
+
 /** One test result as an adapter reads it from a runner, before it gets an id. */
 export interface RawResult {
   /** Absolute, or relative to the project. */
   file: string;
-  /** The full name: suite names and the test name, joined by spaces. */
+  /** The full name: suite names and the title, joined by spaces. */
   name: string;
+  /** The enclosing suites' names, outermost first. */
+  suites: string[];
+  title: string;
+  kind: ResultKind;
   status: TestStatus;
   message?: string;
 }
@@ -34,10 +44,24 @@ export interface Adapter {
   name: string;
   /** Whether this adapter can run the project in `dir`. */
   detect(dir: string): boolean;
-  /** Throws if the project's test script can't be run this way: that's a setup problem, not a test result. */
-  command(options: { dir: string; resultsFile: string }): CommandSpec;
+  /**
+   * Throws if the project's test script can't be run this way: that's a setup problem, not a test
+   * result. With `only`, narrows the run to that result as far as the runner allows.
+   */
+  command(options: { dir: string; resultsFile: string; only?: TestResult }): CommandSpec;
   /** Throws if the results file is missing or unreadable. */
   parse(resultsFile: string, dir: string): RawResult[];
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
+/**
+ * An anchored name filter that matches exactly this test. Vitest's -t joins suite and test names
+ * with " " in versions 3 and 4 and " > " in 5 (its JSON fullName uses " " either way), so the
+ * pieces are joined with a group that matches both. node:test joins them with " ".
+ */
+export function namePattern(result: Pick<RawResult, 'suites' | 'title'>): string {
+  return `^${[...result.suites, result.title].map(escapeRegExp).join('(?: | > )')}$`;
 }
 
 /** Makes file paths relative to the project and gives every result its id. */

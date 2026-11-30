@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { namePattern } from '../dist/adapters/types.js';
 import { scenarioEnv, runScenario } from '../dist/runner.js';
 import { parseScript } from '../dist/adapters/script.js';
 import { nodeTestAdapter, nodeTestCommand } from '../dist/adapters/node-test.js';
@@ -176,7 +181,9 @@ test('runScenario: the baseline runs with no fake clock', async () => {
 test('runScenario: a file that fails to load is one failed result named (file)', async () => {
   const run = await runScenario(fixture('node-load-error'), nodeTestAdapter, UTC_EARLY);
   assert.equal(run.status, 'ok', run.error);
-  assert.deepEqual(run.tests.map((t) => [t.id, t.status]), [['test/throws.test.js > (file)', 'failed']]);
+  assert.deepEqual(run.tests.map((t) => [t.id, t.status, t.kind]), [['test/throws.test.js > (file)', 'failed', 'file']]);
+  // Node's own message is just "test failed": the real error comes from the file's stderr.
+  assert.match(run.tests[0].message, /Error: broken at import/);
 });
 
 test('runScenario: runs without usable results are errors, never passes', async () => {
@@ -217,4 +224,95 @@ test('runScenario: test files that change TZ themselves are reported, file by fi
   const baseline = await runScenario(fixture('node-zone-pin'), nodeTestAdapter, null);
   assert.equal(baseline.zoneOverride, null);
   assert.deepEqual(baseline.warnings, []);
+});
+
+// Re-running single results (`only`), and timeouts.
+
+test('namePattern: escaped, anchored, and matching both of Vitest’s separators', () => {
+  const pattern = new RegExp(namePattern({ suites: ['labs (2026) [eu]'], title: 'parses *exactly*? $5 + tax.' }));
+  assert.ok(pattern.test('labs (2026) [eu] parses *exactly*? $5 + tax.')); // " ": node:test, Vitest 3 and 4
+  assert.ok(pattern.test('labs (2026) [eu] > parses *exactly*? $5 + tax.')); // " > ": Vitest 5
+  for (const other of ['labs (2026) [eu] parses *exactly*? $5 + tax. 2', 'my labs (2026) [eu] parses *exactly*? $5 + tax.', 'labs 2026 eu parses exactly 5 tax']) {
+    assert.ok(!pattern.test(other), other);
+  }
+});
+
+test('nodeTestCommand with only: a name filter among tzfuzz’s flags, replacing the script’s own', () => {
+  const target = { kind: 'test', suites: ['labs'], title: 'open' };
+  const { args } = nodeTestCommand('node --test --test-name-pattern=keep "test/*.js"', '/r.json', target);
+  assert.deepEqual(args.slice(2), [`--test-name-pattern=${namePattern(target)}`, '--test', 'test/*.js']);
+  // A hook result has no name to filter on: the whole suite runs.
+  const hook = nodeTestCommand('node --test "test/*.js"', '/r.json', { kind: 'hook', suites: ['labs'], title: '(hook)' });
+  assert.deepEqual(hook.args.slice(2), ['--test', 'test/*.js']);
+  // A normal run keeps the script's own name filter.
+  assert.ok(nodeTestCommand('node --test --test-name-pattern=keep "test/*.js"', '/r.json').args.includes('--test-name-pattern=keep'));
+});
+
+test('runScenario with only: each node:test result re-runs on its own', async () => {
+  const dir = fixture('node-only');
+  const full = await runScenario(dir, nodeTestAdapter, UTC_EARLY);
+  assert.equal(full.status, 'ok', full.error);
+  assert.deepEqual(full.tests.map((t) => t.id).sort(), [
+    'test/a.test.js > labs (2026) [eu] parses 2026-03-10 at 00:00 *exactly*? $5 + tax.',
+    'test/a.test.js > same name',
+    'test/a.test.js > same name #2',
+    'test/b.test.js > same name',
+  ]);
+  for (const target of full.tests) {
+    const one = await runScenario(dir, nodeTestAdapter, UTC_EARLY, { only: target });
+    assert.equal(one.status, 'ok', `${target.id}: ${one.error}`);
+    assert.deepEqual(one.tests.map((t) => [t.id, t.status]), [[target.id, target.status]]);
+  }
+  const renamed = { ...full.tests[0], id: 'test/a.test.js > renamed', title: 'renamed', suites: [], name: 'renamed' };
+  const gone = await runScenario(dir, nodeTestAdapter, UTC_EARLY, { only: renamed });
+  assert.equal(gone.status, 'error');
+  assert.match(gone.error, /test not found in the re-run: test\/a\.test\.js > renamed/);
+});
+
+test('runScenario with only: a hook result re-runs the whole suite and is picked out', async () => {
+  const dir = fixture('node-basic');
+  const full = await runScenario(dir, nodeTestAdapter, UTC_EARLY);
+  const dandy = full.tests.find((t) => t.title === 'today in UTC is today locally');
+  assert.deepEqual([dandy.suites, dandy.kind], [['labs', 'holidays'], 'test']);
+  for (const id of ['test/dates.test.js > cleanup (hook)', 'test/top-hook.test.js > (file hook)']) {
+    const one = await runScenario(dir, nodeTestAdapter, UTC_EARLY, { only: full.tests.find((t) => t.id === id) });
+    assert.deepEqual(one.tests.map((t) => [t.id, t.status, t.kind]), [[id, 'failed', 'hook']]);
+  }
+});
+
+test('runScenario: a timeout kills the whole process tree, not just the runner', async () => {
+  // The hanging test writes its own process id. node:test runs it in a child of the runner, which
+  // used to survive the runner being killed.
+  const pidFile = path.join(mkdtempSync(path.join(tmpdir(), 'tzfuzz-hang-')), 'pid');
+  process.env.HANG_PID_FILE = pidFile;
+  let pid;
+  try {
+    const run = await runScenario(fixture('node-hang'), nodeTestAdapter, UTC_EARLY, { timeoutMs: 2000 });
+    assert.equal(run.status, 'error');
+    assert.match(run.error, /timed out after 2000 ms/);
+    pid = Number(readFileSync(pidFile, 'utf8'));
+    await sleep(300);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `test process ${pid} is still running`);
+  } finally {
+    delete process.env.HANG_PID_FILE;
+    try {
+      process.kill(pid, 'SIGKILL'); // never leave it behind, even when the check fails
+    } catch {}
+  }
+});
+
+test('the node:test reporter records a file-level result only when the file failed', async () => {
+  // With a name filter, Node reports each file where nothing matched as a passing test named
+  // after the file. That means nothing, so the raw results must not contain it.
+  const dir = fixture('node-only');
+  // Only a.test.js has this test, so b.test.js is a file where nothing matched.
+  const target = { kind: 'test', suites: ['labs (2026) [eu]'], title: 'parses 2026-03-10 at 00:00 *exactly*? $5 + tax.' };
+  const resultsFile = path.join(mkdtempSync(path.join(tmpdir(), 'tzfuzz-raw-')), 'results.json');
+  const { args } = nodeTestCommand('node --test "test/*.test.js"', resultsFile, target);
+  const { spawnSync } = await import('node:child_process');
+  spawnSync(process.execPath, args, { cwd: dir, env: scenarioEnv(null, process.env) });
+  const raw = nodeTestAdapter.parse(resultsFile);
+  assert.ok(raw.length > 0);
+  assert.deepEqual(raw.filter((r) => r.kind === 'file'), []);
+  assert.deepEqual(raw.map((r) => r.title), [target.title]);
 });

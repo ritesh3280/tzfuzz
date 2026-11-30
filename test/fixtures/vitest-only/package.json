@@ -1,0 +1,11 @@
+{
+  "name": "tzfuzz-fixture-vitest-only",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run -t ."
+  },
+  "devDependencies": {
+    "vitest": "^5"
+  }
+}
