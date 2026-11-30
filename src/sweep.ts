@@ -13,25 +13,33 @@ export type ExclusionReason =
 export interface Exclusion {
   test: TestResult;
   reason: ExclusionReason;
+  passedIn?: Scenario[];
 }
 
-export interface NewFailure {
+export type Confirmation = 'confirmed' | "didn't reproduce alone" | 'unconfirmed' | 'not re-checked';
+
+export interface FailureInScenario {
   scenario: Scenario;
-  /** The result in that scenario. */
-  test: TestResult;
-  /** The project changed TZ itself in this run (Section 4), so this is a clock-only result, not a zone test. */
+  result: TestResult;
+  confirmation: Confirmation;
+  confirmError?: string;
   zoneOverridden: boolean;
-  /** The test also failed in both real baselines: it's failing right now, at the real time. */
-  failsAtRealTime: boolean;
 }
+
+export interface Failure {
+  test: TestResult;
+  failsAtRealTime: boolean;
+  scenariosInOrder: FailureInScenario[];
+}
+
+export const CONFIRMATIONS_PER_TEST = 3;
 
 export interface SweepProgress {
-  phase: 'baseline' | 'control' | 'scenario';
+  phase: 'baseline' | 'control' | 'scenario' | 'confirm';
   /** Finished runs in this phase, and how many it has so far. */
   done: number;
   total: number;
   scenario: RunTarget;
-  /** New failures found in this run (scenario phase only). */
   newFailures: number;
   error?: string;
 }
@@ -60,13 +68,12 @@ export interface SweepResult {
      */
     failsAtRealTime: TestResult[];
   };
-  /** In scenario order, then by test id. */
-  newFailures: NewFailure[];
+  failuresByTestId: Failure[];
   /** Failing tests whose id never appeared in the baseline, such as a name with today's date in it. */
   unmatched: { scenario: Scenario; test: TestResult }[];
   /** Scenario runs that produced no usable results. Never counted as passes or failures. */
   errors: { scenario: Scenario; error: string }[];
-  stats: { runs: number; durationMs: number; scenarioTimeoutMs: number; controlInstant: number };
+  stats: { runs: number; confirmations: number; durationMs: number; scenarioTimeoutMs: number; controlInstant: number };
   environment: { node: string; tzdata: string | null };
 }
 
@@ -183,21 +190,21 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
   // clock) costs about a minute, not the runner's 10-minute default.
   const scenarioTimeoutMs = Math.max(MIN_SCENARIO_TIMEOUT, 5 * Math.max(first.durationMs, second.durationMs));
   let finished = 0;
-  const newFailures: NewFailure[][] = [];
+  const newFailures: Omit<FailureInScenario, 'confirmation'>[][] = [];
   const unmatched: SweepResult['unmatched'] = [];
   const errors: SweepResult['errors'] = [];
 
-  function classify(result: RunResult, scenario: Scenario): NewFailure[] {
-    const found: NewFailure[] = [];
+  function classify(result: RunResult, scenario: Scenario): Omit<FailureInScenario, 'confirmation'>[] {
+    const found: Omit<FailureInScenario, 'confirmation'>[] = [];
     for (const test of result.tests) {
       if (test.status !== 'failed') continue;
       const isNew = test.kind === 'test' ? comparable.has(test.id) : !failedSomewhere.has(test.id);
       if (isNew) {
-        found.push({ scenario, test, zoneOverridden: zoneOverridden(result, test), failsAtRealTime: realTime.has(test.id) });
+        found.push({ scenario, result: test, zoneOverridden: zoneOverridden(result, test) });
       } else if (test.kind === 'test' && !known.has(test.id)) unmatched.push({ scenario, test });
     }
     // node:test runs files in parallel, so a run reports them in no fixed order.
-    return found.sort(BYID);
+    return found.sort((a, b) => BYID({ test: a.result }, { test: b.result }));
   }
 
   const results = await pool(scenarios, concurrency, async (scenario, index) => {
@@ -215,6 +222,33 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
   if (errors.length === scenarios.length) {
     throw new Error(`tzfuzz: every scenario run failed to produce results, for example: ${errors[0].error}`);
   }
+  for (const exclusion of excluded) {
+    if (exclusion.reason !== 'failed' && exclusion.reason !== "fails under tzfuzz's clock") continue;
+    exclusion.passedIn = scenarios.filter((_, i) => results[i].tests.some((t) => t.id === exclusion.test.id && t.status === 'passed'));
+  }
+
+  const byTest = new Map<string, Omit<FailureInScenario, 'confirmation'>[]>();
+  for (const found of newFailures.flat()) byTest.set(found.result.id, [...(byTest.get(found.result.id) ?? []), found]);
+
+  const jobs = [...byTest.values()].flatMap((found) => found.slice(0, CONFIRMATIONS_PER_TEST));
+  let confirmed = 0;
+  const confirmations = new Map(
+    (await pool(jobs, concurrency, async (job) => {
+      const again = await run(dir, adapter, job.scenario, { timeoutMs: scenarioTimeoutMs, only: job.result });
+      runs++;
+      const outcome = confirmationOf(again);
+      onProgress?.({ phase: 'confirm', done: ++confirmed, total: jobs.length, scenario: job.scenario, newFailures: outcome.confirmation === 'confirmed' ? 1 : 0, error: again.error });
+      return [job, outcome] as const;
+    })),
+  );
+  const failuresByTestId: Failure[] = [...byTest.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([id, found]) => ({
+      test: found[0].result,
+      failsAtRealTime: realTime.has(id),
+      scenariosInOrder: found.map((f) => ({ ...f, ...(confirmations.get(f) ?? { confirmation: 'not re-checked' as const }) })),
+    }));
+
   // Unmatched results were collected as runs finished; put them in scenario order.
   const order = new Map(scenarios.map((s, i) => [s, i]));
   unmatched.sort((a, b) => (order.get(a.scenario) ?? 0) - (order.get(b.scenario) ?? 0) || BYID(a, b));
@@ -225,12 +259,20 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
       excluded: excluded.sort(BYID),
       failsAtRealTime: failsAtRealTime.sort((a, b) => BYID({ test: a }, { test: b })),
     },
-    newFailures: newFailures.flat(),
+    failuresByTestId,
     unmatched,
     errors,
-    stats: { runs, durationMs: Math.round(performance.now() - started), scenarioTimeoutMs, controlInstant: controlTarget.instant },
+    stats: { runs, confirmations: jobs.length, durationMs: Math.round(performance.now() - started), scenarioTimeoutMs, controlInstant: controlTarget.instant },
     environment: { node: process.version, tzdata: process.versions.tz ?? null },
   };
+}
+
+function confirmationOf(again: RunResult): Pick<FailureInScenario, 'confirmation' | 'confirmError'> {
+  if (again.status === 'error') return { confirmation: 'unconfirmed', confirmError: again.error ?? 'unknown error' };
+  const status = again.tests[0]?.status;
+  if (status === 'failed') return { confirmation: 'confirmed' };
+  if (status === 'passed') return { confirmation: "didn't reproduce alone" };
+  return { confirmation: 'unconfirmed', confirmError: `the re-run reported it as ${status}` };
 }
 
 function zoneOverridden(result: RunResult, test: TestResult): boolean {
