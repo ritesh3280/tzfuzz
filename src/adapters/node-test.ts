@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import path from 'node:path';
-import { parseScript } from './script.js';
+import { readFileSync } from 'node:fs';
+import { parseScript, readTestScript } from './script.js';
 import type { Adapter, CommandSpec, RawResult } from './types.js';
 
 const REPORTER_URL = new URL('./node-test-reporter.js', import.meta.url).href;
@@ -14,6 +13,7 @@ const REMOVED_FLAGS: [string, boolean][] = [
   ['--watch-preserve-output', false],
   ['--test-update-snapshots', false], // would write snapshot files into the project
   ['--experimental-test-coverage', false], // slow, and only adds output
+  ['--test-shard', true], // runs only part of the suite
 ];
 
 function withoutRemovedFlags(args: string[]): string[] {
@@ -47,20 +47,12 @@ export function nodeTestCommand(script: string, resultsFile: string): CommandSpe
   };
 }
 
-function testScript(dir: string): string {
-  const file = path.join(dir, 'package.json');
-  if (!existsSync(file)) throw new Error(`tzfuzz: no package.json in ${dir}`);
-  const script = JSON.parse(readFileSync(file, 'utf8'))?.scripts?.test;
-  if (typeof script !== 'string') throw new Error(`tzfuzz: ${file} has no "test" script`);
-  return script;
-}
-
 export const nodeTestAdapter: Adapter = {
   name: 'node:test',
 
   detect(dir) {
     try {
-      nodeTestCommand(testScript(dir), 'results.json');
+      nodeTestCommand(readTestScript(dir), 'results.json');
       return true;
     } catch {
       return false;
@@ -68,7 +60,7 @@ export const nodeTestAdapter: Adapter = {
   },
 
   command({ dir, resultsFile }) {
-    return nodeTestCommand(testScript(dir), resultsFile);
+    return nodeTestCommand(readTestScript(dir), resultsFile);
   },
 
   parse(resultsFile) {

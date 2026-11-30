@@ -1,0 +1,166 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { vitestAdapter, vitestCommand, findVitest, parseVitestReport } from '../dist/adapters/vitest.js';
+import { detectAdapter } from '../dist/adapters/index.js';
+import { runScenario } from '../dist/runner.js';
+import { buildScenarios } from '../dist/scenarios.js';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const fixture = (name) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
+const scenario = (zone) => buildScenarios({ zones: [zone], categories: ['early'], year: 2026 })[0];
+const V5 = { bin: '/v/vitest.mjs', major: 5 };
+
+// What tzfuzz adds after the script's own args.
+const OURS = [
+  '--reporter=json', '--outputFile=/r.json', '--pool=forks', '--coverage.enabled=false',
+  '--retry=0', '--bail=0', '--sequence.shuffle=false', '--no-cache',
+];
+
+test('vitestCommand: run, the script args, then tzfuzz flags', () => {
+  assert.deepEqual(vitestCommand('vitest', '/r.json', V5), {
+    args: ['/v/vitest.mjs', 'run', ...OURS, '--no-fsModuleCache'],
+    env: {},
+  });
+  const { args, env } = vitestCommand('TZ=UTC vitest run --config vitest.unit.ts --project node src/', '/r.json', V5);
+  assert.deepEqual(args.slice(0, 7), ['/v/vitest.mjs', 'run', '--config', 'vitest.unit.ts', '--project', 'node', 'src/']);
+  assert.deepEqual(env, { TZ: 'UTC' });
+  // Watch-style subcommands and flags all become `run`.
+  for (const script of ['vitest watch', 'vitest dev', 'vitest --run', 'vitest --watch', 'node_modules/.bin/vitest run']) {
+    assert.deepEqual(vitestCommand(script, '/r.json', V5).args, ['/v/vitest.mjs', 'run', ...OURS, '--no-fsModuleCache'], script);
+  }
+});
+
+test('vitestCommand: the project flags tzfuzz sets itself are removed, since Vitest throws on duplicates', () => {
+  const script =
+    'vitest run --pool=threads --reporter verbose --reporter=dot --outputFile out.json --outputFile.json=x.json ' +
+    '--coverage --coverage.provider=v8 --no-coverage --cache --no-cache --fsModuleCache -u --update new --update=all --watch --ui -t "keep me"';
+  assert.deepEqual(vitestCommand(script, '/r.json', V5).args, ['/v/vitest.mjs', 'run', '-t', 'keep me', ...OURS, '--no-fsModuleCache']);
+});
+
+test('vitestCommand: flags that would give partial or varying results are removed', () => {
+  // --bail leaves later tests pending, --retry can hide a failure, --shard and --changed run a
+  // subset, --sequence.* changes the order. tzfuzz sets --retry=0, --bail=0 and the order itself.
+  const script =
+    'vitest run --bail=1 --bail 2 --retry=3 --retry 1 --shard=1/3 --shard 2/3 --changed --changed=main ' +
+    '--changed HEAD~1 --sequence.shuffle --sequence.seed=5 src/';
+  assert.deepEqual(vitestCommand(script, '/r.json', V5).args, ['/v/vitest.mjs', 'run', 'src/', ...OURS, '--no-fsModuleCache']);
+});
+
+test('vitestCommand: browser mode is rejected, since TZ and the clock do not reach a real browser', () => {
+  for (const script of ['vitest --browser', 'vitest --browser=chromium', 'vitest run --browser.enabled=true']) {
+    assert.throws(() => vitestCommand(script, '/r.json', V5), /browser mode/, script);
+  }
+});
+
+test('vitestCommand: --no-fsModuleCache only for Vitest 5+, since 3 and 4 reject it', () => {
+  assert.ok(vitestCommand('vitest', '/r.json', V5).args.includes('--no-fsModuleCache'));
+  assert.ok(!vitestCommand('vitest', '/r.json', { ...V5, major: 4 }).args.includes('--no-fsModuleCache'));
+  assert.ok(!vitestCommand('vitest', '/r.json', { ...V5, major: 3 }).args.includes('--no-fsModuleCache'));
+});
+
+test('vitestCommand: scripts tzfuzz cannot run throw', () => {
+  const cases = [
+    ['vitest related src/a.ts', /isn't a normal test run/],
+    ['vitest bench', /isn't a normal test run/],
+    ['jest', /isn't "vitest …"/],
+    ['npx vitest', /isn't "vitest …"/],
+    ['vitest run && echo ok', /without a shell/],
+  ];
+  for (const [script, error] of cases) assert.throws(() => vitestCommand(script, '/r.json', V5), error, script);
+});
+
+test('findVitest: the project’s own install, with its version', () => {
+  const found = findVitest(fixture('vitest-basic'));
+  assert.match(found.bin, /[\\/]node_modules[\\/]vitest[\\/]vitest\.mjs$/);
+  assert.match(found.version, /^5\./);
+  assert.equal(found.major, 5);
+  assert.throws(() => findVitest(tmpdir()), /Vitest isn't installed/);
+});
+
+test('parseVitestReport: statuses, names, load failures and hook failures', () => {
+  const report = {
+    testResults: [
+      {
+        name: '/p/a.test.js',
+        status: 'failed',
+        assertionResults: [
+          { ancestorTitles: ['labs'], title: 'open', fullName: 'labs open', status: 'passed', failureMessages: [] },
+          { ancestorTitles: [], title: 'broken', fullName: 'broken', status: 'failed', failureMessages: ['Error: no'] },
+          ...['skipped', 'pending', 'todo', 'disabled'].map((status) => ({ title: status, fullName: status, status, failureMessages: [] })),
+        ],
+      },
+      { name: '/p/load.test.js', status: 'failed', message: 'broken at import', assertionResults: [] },
+      { name: '/p/hook.test.js', status: 'failed', message: '', assertionResults: [{ title: 'ok', fullName: 'ok', status: 'passed' }] },
+      { name: '/p/empty.test.js', status: 'passed', assertionResults: [] },
+    ],
+  };
+  assert.deepEqual(parseVitestReport(JSON.stringify(report)), [
+    { file: '/p/a.test.js', name: 'labs open', status: 'passed' },
+    { file: '/p/a.test.js', name: 'broken', status: 'failed', message: 'Error: no' },
+    { file: '/p/a.test.js', name: 'skipped', status: 'skipped' },
+    { file: '/p/a.test.js', name: 'pending', status: 'skipped' },
+    { file: '/p/a.test.js', name: 'todo', status: 'skipped' },
+    { file: '/p/a.test.js', name: 'disabled', status: 'skipped' },
+    { file: '/p/load.test.js', name: '(file)', status: 'failed', message: 'broken at import' },
+    { file: '/p/hook.test.js', name: 'ok', status: 'passed' },
+    { file: '/p/hook.test.js', name: '(hook)', status: 'failed', message: "a hook failed (Vitest's report doesn't say which)" },
+  ]);
+  assert.throws(() => parseVitestReport('{}'), /no "testResults"/);
+});
+
+test('detectAdapter: picks the runner from the test script', () => {
+  assert.equal(detectAdapter(fixture('vitest-basic')).name, 'vitest');
+  assert.equal(detectAdapter(fixture('node-basic')).name, 'node:test');
+  assert.equal(detectAdapter(ROOT).name, 'node:test');
+  const dir = mkdtempSync(path.join(tmpdir(), 'tzfuzz-detect-'));
+  try {
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'jest' } }));
+    assert.throws(() => detectAdapter(dir), /can't tell how to run the tests/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runScenario with Vitest: the Dandy check passes at UTC 00:30 and fails at Tokyo 00:30', async () => {
+  const dir = fixture('vitest-basic');
+  const utc = await runScenario(dir, vitestAdapter, scenario('UTC'));
+  const tokyo = await runScenario(dir, vitestAdapter, scenario('Asia/Tokyo'));
+  const want = {
+    'test/dates.test.js > always passes': 'passed',
+    'test/dates.test.js > labs holidays today in UTC is today locally': 'passed',
+    'test/dates.test.js > skipped one': 'skipped',
+    'test/dates.test.js > todo one': 'skipped',
+    'test/dates.test.js > same name': 'passed',
+    'test/dates.test.js > same name #2': 'passed',
+    // The config sets retry: 2, which would rerun this and hide the failure. tzfuzz sets --retry=0.
+    'test/dates.test.js > fails once, so a retry would hide it': 'failed',
+    // CI=1: a missing snapshot fails instead of being written.
+    'test/dates.test.js > has no stored snapshot': 'failed',
+    'test/hook.test.js > cleanup tidies up': 'passed',
+    'test/hook.test.js > (hook)': 'failed',
+  };
+  // The fixture's config uses the vmThreads pool, which the fake clock can't reach, and bail: 1,
+  // which would leave every test after the first failure pending. The Tokyo failure only shows up
+  // because tzfuzz forces forks, and all of these results exist only because it sets --bail=0.
+  for (const [run, dandy] of [[utc, 'passed'], [tokyo, 'failed']]) {
+    assert.equal(run.status, 'ok', run.error);
+    const got = Object.fromEntries(run.tests.map((t) => [t.id, t.status]));
+    assert.deepEqual(got, { ...want, 'test/dates.test.js > labs holidays today in UTC is today locally': dandy });
+  }
+  const dandy = tokyo.tests.find((t) => t.name === 'labs holidays today in UTC is today locally');
+  assert.match(dandy.message, /expected '2026-06-14' to be '2026-06-15'/);
+  // Nothing was written into the project: no snapshots, no module cache.
+  for (const written of ['test/__snapshots__', 'node_modules']) {
+    assert.ok(!existsSync(path.join(dir, written)), `${written} was written`);
+  }
+});
+
+test('runScenario with Vitest: a file that fails to load is a (file) failure with its real message', async () => {
+  const run = await runScenario(fixture('vitest-load-error'), vitestAdapter, scenario('UTC'));
+  assert.equal(run.status, 'ok', run.error);
+  assert.deepEqual(run.tests.map((t) => [t.id, t.status, t.message]), [['test/throws.test.js > (file)', 'failed', 'broken at import']]);
+});

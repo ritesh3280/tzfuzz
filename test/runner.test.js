@@ -109,7 +109,8 @@ test('parseScript: anything that needs a real shell throws, naming the reason', 
 test('nodeTestCommand: tzfuzz flags first, then the script minus flags that would break a run', () => {
   const { args, env } = nodeTestCommand(
     'TZ=UTC node --watch --test --test-reporter spec --test-reporter-destination=stdout ' +
-      '--experimental-test-coverage --test-update-snapshots --watch-path src --import tsx "test/*.js"',
+      '--experimental-test-coverage --test-update-snapshots --watch-path src --test-shard=1/2 --test-shard 2/2 ' +
+      '--import tsx "test/*.js"',
     '/tmp/results.json',
   );
   assert.match(args[0], /^--test-reporter=file:\/\/.*\/dist\/adapters\/node-test-reporter\.js$/);

@@ -1,3 +1,15 @@
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
+/** The project's `scripts.test` from package.json. Throws if there isn't one. */
+export function readTestScript(dir: string): string {
+  const file = path.join(dir, 'package.json');
+  if (!existsSync(file)) throw new Error(`tzfuzz: no package.json in ${dir}`);
+  const script = JSON.parse(readFileSync(file, 'utf8'))?.scripts?.test;
+  if (typeof script !== 'string') throw new Error(`tzfuzz: ${file} has no "test" script`);
+  return script;
+}
+
 /** A package.json test script, split the way a shell would split a simple command. */
 export interface ParsedScript {
   /** Leading `NAME=value` words, for example `{ TZ: 'UTC' }` from `TZ=UTC node --test`. */
