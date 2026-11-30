@@ -193,3 +193,76 @@ export function toInstant(
   const shiftedForward = Math.max(withOffsetBefore, withOffsetAfter);
   return { instant: prefer === 'earlier' ? shiftedBack : shiftedForward, kind: 'gap' };
 }
+
+/** One change of a zone's UTC offset. Offsets are in minutes, like offsetMinutes. */
+export interface Transition {
+  /** The first millisecond with the new offset. */
+  at: number;
+  offsetBefore: number;
+  offsetAfter: number;
+  /** `gap`: the offset went up and clocks jumped forward. `overlap`: it went down and clocks repeat. */
+  kind: 'gap' | 'overlap';
+}
+
+const STEP = 6 * 3_600_000;
+
+function utcYearStart(year: number): number {
+  const d = new Date(0);
+  d.setUTCFullYear(year, 0, 1); // not Date.UTC, which turns years 0-99 into 1900-1999
+  return d.getTime();
+}
+
+/**
+ * Every change of `zone`'s UTC offset in the UTC year `year` (from Jan 1 00:00Z up to, not
+ * including, the next Jan 1), in order. UTC years, because a local year is ambiguous when a
+ * change crosses local midnight (Khandyga, 2003: Dec 31 23:59 became Jan 1 01:00).
+ * Steps every 6 hours and binary-searches each change to the exact millisecond. That assumes
+ * no two changes within 6 hours of each other; the closest pair in any zone from 1900 to 2037
+ * is 7 days apart.
+ */
+export function transitions(zone: string, year: number): Transition[] {
+  if (typeof year !== 'number') {
+    throw new TypeError(`tzfuzz: year must be a number, got ${typeof year}`);
+  }
+  if (!Number.isInteger(year)) {
+    throw new RangeError(`tzfuzz: year must be a whole number, got ${year}`);
+  }
+  const start = utcYearStart(year);
+  const end = utcYearStart(year + 1);
+  // The scan reads from 1 ms before the year to 1 ms before the next, and all of it must pass
+  // checkInstant. Without this, a year past the range quietly returned [].
+  if (!(start - 1 >= -LIMIT && end - 1 <= LIMIT)) {
+    throw new RangeError(`tzfuzz: year ${year} is outside the supported range`);
+  }
+
+  const found: Transition[] = [];
+  // Start 1 ms early: a change at exactly Jan 1 00:00Z (Ceuta in 1901) only shows up when
+  // compared with the moment before it.
+  let t = start - 1;
+  let offset = offsetMs(t, zone);
+  while (t < end - 1) {
+    // Clamp the last step so the scan ends exactly at the year's last millisecond.
+    const next = Math.min(t + STEP, end - 1);
+    const nextOffset = offsetMs(next, zone);
+    if (nextOffset !== offset) {
+      // Binary search: lo always has the old offset, hi never does.
+      let lo = t;
+      let hi = next;
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2); // instants must be whole milliseconds
+        if (offsetMs(mid, zone) === offset) lo = mid;
+        else hi = mid;
+      }
+      const after = offsetMs(hi, zone);
+      found.push({
+        at: hi,
+        offsetBefore: offset / 60000,
+        offsetAfter: after / 60000,
+        kind: after > offset ? 'gap' : 'overlap',
+      });
+    }
+    t = next;
+    offset = nextOffset;
+  }
+  return found;
+}

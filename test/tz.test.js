@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wallTime, offsetMinutes, toInstant } from '../dist/tz.js';
+import { wallTime, offsetMinutes, toInstant, transitions } from '../dist/tz.js';
 import { installClock } from '../dist/clock/index.js';
 
 const JAN = Date.UTC(2026, 0, 15, 12); // northern winter, southern summer
@@ -361,5 +361,166 @@ test('toInstant(wallTime(t)) gives back t, through 2026 and across the full rang
       assert.notEqual(earlier.kind, 'gap', label);
       assert.ok(earlier.instant === t || later.instant === t, label);
     }
+  }
+});
+
+// transitions: when a zone's offset changes.
+
+// [at, offsetBefore, offsetAfter, kind], so expected values fit on one line.
+const brief = (list) => list.map((t) => [iso(t.at), t.offsetBefore, t.offsetAfter, t.kind]);
+
+test('transitions: known changes, including unusual ones', () => {
+  const cases = [
+    ['America/New_York', 2026, [['2026-03-08T07:00:00.000Z', -300, -240, 'gap'], ['2026-11-01T06:00:00.000Z', -240, -300, 'overlap']]],
+    // Southern hemisphere: clocks go back in April and forward in October.
+    ['Australia/Sydney', 2026, [['2026-04-04T16:00:00.000Z', 660, 600, 'overlap'], ['2026-10-03T16:00:00.000Z', 600, 660, 'gap']]],
+    ['Australia/Lord_Howe', 2026, [['2026-04-04T15:00:00.000Z', 660, 630, 'overlap'], ['2026-10-03T15:30:00.000Z', 630, 660, 'gap']]],
+    ['America/St_Johns', 2026, [['2026-03-08T05:30:00.000Z', -210, -150, 'gap'], ['2026-11-01T04:30:00.000Z', -150, -210, 'overlap']]],
+    ['Pacific/Chatham', 2026, [['2026-04-04T14:00:00.000Z', 825, 765, 'overlap'], ['2026-09-26T14:00:00.000Z', 765, 825, 'gap']]],
+    ['Antarctica/Troll', 2026, [['2026-03-29T01:00:00.000Z', 0, 120, 'gap'], ['2026-10-25T01:00:00.000Z', 120, 0, 'overlap']]],
+    // Samoa crossed the date line, skipping Dec 30, 2011.
+    ['Pacific/Apia', 2011, [
+      ['2011-04-02T14:00:00.000Z', -600, -660, 'overlap'],
+      ['2011-09-24T14:00:00.000Z', -660, -600, 'gap'],
+      ['2011-12-30T10:00:00.000Z', -600, 840, 'gap'],
+    ]],
+    ['Pacific/Kiritimati', 1994, [['1994-12-31T10:00:00.000Z', -600, 840, 'gap']]],
+    ['Asia/Kolkata', 2026, []],
+    ['Pacific/Kiritimati', 2026, []],
+    ['UTC', 2026, []],
+  ];
+  for (const [zone, year, want] of cases) {
+    assert.deepEqual(brief(transitions(zone, year)), want, `${zone} ${year}`);
+  }
+  // Morocco's Ramadan changes: clocks go back in February and forward again in March. Only
+  // the first two: Morocco moved to permanent +00 on 2026-09-20 (tzdata 2026c), so newer tzdata
+  // has a third change that older tzdata lacks.
+  assert.deepEqual(brief(transitions('Africa/Casablanca', 2026)).slice(0, 2), [
+    ['2026-02-15T02:00:00.000Z', 60, 0, 'overlap'],
+    ['2026-03-22T02:00:00.000Z', 0, 60, 'gap'],
+  ]);
+});
+
+test('transitions: at is the first millisecond of the new offset', () => {
+  for (const zone of TEST_ZONES) {
+    for (const t of transitions(zone, 2026)) {
+      assert.equal(offsetMinutes(t.at - 1, zone), t.offsetBefore, `${zone} ${iso(t.at)}`);
+      assert.equal(offsetMinutes(t.at, zone), t.offsetAfter, `${zone} ${iso(t.at)}`);
+    }
+  }
+});
+
+test('transitions: a change at exactly Jan 1 00:00Z belongs to that year only', () => {
+  // Ceuta moved from local mean time (-0:21:16) to UTC at 1901-01-01T00:00Z. A scan starting
+  // at Jan 1 instead of 1 ms before would never see it.
+  const newYear = Date.UTC(1901, 0, 1);
+  assert.deepEqual(transitions('Africa/Ceuta', 1901).find((t) => t.at === newYear), {
+    at: newYear,
+    offsetBefore: -1276 / 60,
+    offsetAfter: 0,
+    kind: 'gap',
+  });
+  assert.ok(!transitions('Africa/Ceuta', 1900).some((t) => t.at === newYear));
+});
+
+test('transitions: years are UTC years', () => {
+  // Khandyga's clocks went from 2003-12-31 23:59 to 2004-01-01 01:00, at 15:00 UTC on Dec 31.
+  const at = Date.UTC(2003, 11, 31, 15);
+  assert.deepEqual(transitions('Asia/Khandyga', 2003).find((t) => t.at === at), {
+    at,
+    offsetBefore: 540,
+    offsetAfter: 600,
+    kind: 'gap',
+  });
+  assert.ok(!transitions('Asia/Khandyga', 2004).some((t) => t.at === at));
+});
+
+test('transitions agree with Date, checked on a 1-hour grid', () => {
+  // Date's local getters are an independent source of offsets. On every hour of the year,
+  // Date's offset must change exactly as often as transitions() says, at the instants it says.
+  const dateOffsetMinutes = (t) => {
+    const d = new Date(t);
+    const local = new Date(0);
+    local.setUTCFullYear(d.getFullYear(), d.getMonth(), d.getDate());
+    local.setUTCHours(d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds());
+    return (local.getTime() - t) / 60000;
+  };
+  for (const zone of TEST_ZONES) {
+    inZone(zone, () => {
+      for (const year of [1975, 2026]) {
+        const found = transitions(zone, year);
+        for (const t of found) {
+          assert.equal(dateOffsetMinutes(t.at - 1), t.offsetBefore, `${zone} ${iso(t.at)}`);
+          assert.equal(dateOffsetMinutes(t.at), t.offsetAfter, `${zone} ${iso(t.at)}`);
+        }
+        const last = utc(year + 1) - 1;
+        let t = utc(year) - 1;
+        let previous = dateOffsetMinutes(t);
+        let changes = 0;
+        while (t < last) {
+          t = Math.min(t + 3_600_000, last);
+          const offset = dateOffsetMinutes(t);
+          if (offset !== previous) changes++;
+          previous = offset;
+        }
+        assert.equal(changes, found.length, `${zone} ${year}`);
+      }
+    });
+  }
+});
+
+test('transitions: kind matches what toInstant says about a wall time inside the change', () => {
+  for (const zone of TEST_ZONES) {
+    for (const t of transitions(zone, 2026)) {
+      // The first wall time that is skipped (gap) or repeated (overlap), read as UTC.
+      const inside = new Date(t.at + Math.min(t.offsetBefore, t.offsetAfter) * 60000);
+      const wall = {
+        year: inside.getUTCFullYear(), month: inside.getUTCMonth() + 1, day: inside.getUTCDate(),
+        hour: inside.getUTCHours(), minute: inside.getUTCMinutes(),
+      };
+      assert.equal(toInstant(wall, zone).kind, t.kind, `${zone} ${iso(t.at)}`);
+    }
+  }
+});
+
+test('toInstant(wallTime(t)) gives back t around every 2026 transition', () => {
+  const H = 3_600_000;
+  for (const zone of TEST_ZONES) {
+    for (const tr of transitions(zone, 2026)) {
+      // The edges themselves, then every minute (plus 7 ms, so seconds and ms vary) for 2 h either side.
+      const instants = [tr.at - 1, tr.at, tr.at + 1];
+      for (let t = tr.at - 2 * H; t <= tr.at + 2 * H; t += 60_007) instants.push(t);
+      for (const t of instants) {
+        const wall = wallTime(t, zone);
+        const earlier = toInstant(wall, zone, 'earlier');
+        const later = toInstant(wall, zone, 'later');
+        const label = `${zone} at ${iso(t)}`;
+        assert.notEqual(earlier.kind, 'gap', label);
+        assert.ok(earlier.instant === t || later.instant === t, label);
+      }
+    }
+  }
+});
+
+test('transitions: bad years throw instead of returning []', () => {
+  for (const year of ['2026', undefined, null]) {
+    assert.throws(() => transitions('UTC', year), TypeError, String(year));
+  }
+  for (const year of [2026.5, NaN, Infinity, 275760, -271821]) {
+    assert.throws(() => transitions('UTC', year), RangeError, String(year));
+  }
+  assert.deepEqual(transitions('UTC', 275759), []);
+  assert.deepEqual(transitions('UTC', -271820), []);
+});
+
+test('transitions: a bad zone throws, and the fake clock changes nothing', () => {
+  assert.throws(() => transitions('Asia/Tokio', 2026), RangeError);
+  assert.throws(() => transitions(undefined, 2026), TypeError);
+  const before = transitions(NY, 2026);
+  const uninstall = installClock({ now: Date.UTC(2000, 0, 1) });
+  try {
+    assert.deepEqual(transitions(NY, 2026), before);
+  } finally {
+    uninstall();
   }
 });
