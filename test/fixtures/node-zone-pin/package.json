@@ -1,0 +1,8 @@
+{
+  "name": "tzfuzz-fixture-node-zone-pin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

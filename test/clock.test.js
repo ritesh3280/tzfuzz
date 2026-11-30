@@ -146,3 +146,30 @@ test('uninstall restores the original Intl methods', () => {
   assert.deepEqual(Object.getOwnPropertyDescriptor(DTF, 'format'), realFormatDesc);
   assert.deepEqual(Object.getOwnPropertyDescriptor(DTF, 'formatToParts'), realPartsDesc);
 });
+
+test('onUse is called on every use of Date and of Intl formatting, and stops after uninstall', () => {
+  let uses = 0;
+  install({ now: AT, onUse: () => uses++ });
+  const f = new Intl.DateTimeFormat('en-US', DAY);
+  const steps = [
+    () => new Date(), // now
+    () => new Date('2026-03-10T00:00:00Z'), // a fixed date: the zone still matters
+    () => Date(),
+    () => Date.now(),
+    () => f.format(),
+    () => f.format(0), // an explicit date
+    () => f.formatToParts(),
+  ];
+  for (const [i, step] of steps.entries()) {
+    const before = uses;
+    step();
+    assert.ok(uses > before, `step ${i} did not call onUse`);
+  }
+  assert.equal(Date.now, Date.now); // still the same function
+  uninstall();
+  const before = uses;
+  new Date();
+  Date.now();
+  new Intl.DateTimeFormat('en-US', DAY).format();
+  assert.equal(uses, before);
+});

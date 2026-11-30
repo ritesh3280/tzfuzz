@@ -151,6 +151,7 @@ test('runScenario with Vitest: the Dandy check passes at UTC 00:30 and fails at 
     const got = Object.fromEntries(run.tests.map((t) => [t.id, t.status]));
     assert.deepEqual(got, { ...want, 'test/dates.test.js > labs holidays today in UTC is today locally': dandy });
   }
+  for (const run of [utc, tokyo]) assert.equal(run.zoneOverride, null);
   const dandy = tokyo.tests.find((t) => t.name === 'labs holidays today in UTC is today locally');
   assert.match(dandy.message, /expected '2026-06-14' to be '2026-06-15'/);
   // Nothing was written into the project: no snapshots, no module cache.
@@ -163,4 +164,16 @@ test('runScenario with Vitest: a file that fails to load is a (file) failure wit
   const run = await runScenario(fixture('vitest-load-error'), vitestAdapter, scenario('UTC'));
   assert.equal(run.status, 'ok', run.error);
   assert.deepEqual(run.tests.map((t) => [t.id, t.status, t.message]), [['test/throws.test.js > (file)', 'failed', 'broken at import']]);
+});
+
+test('runScenario with Vitest: a project that pins TZ is reported for the whole run', async () => {
+  // test.env makes workers start with TZ=UTC; a setup file changes it inside each worker, after
+  // the register has loaded. The tests only read a fixed date. Vitest workers run many files, so
+  // the override can't be pinned to one file.
+  for (const name of ['vitest-zone-env', 'vitest-zone-setup']) {
+    const run = await runScenario(fixture(name), vitestAdapter, scenario('Asia/Tokyo'));
+    assert.equal(run.status, 'ok', run.error);
+    assert.deepEqual(run.zoneOverride, { scope: 'run' }, name);
+    assert.deepEqual(run.warnings, ['the project sets TZ to "UTC" during the run, so tests ran in "UTC" instead of "Asia/Tokyo"'], name);
+  }
 });

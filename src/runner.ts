@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -23,6 +23,14 @@ export interface RunResult {
   durationMs: number;
   /** The last 64 KB of the runner's stdout and stderr, for error messages. */
   output: string;
+  /** Things the user should know, such as the project changing TZ itself. */
+  warnings: string[];
+  /**
+   * Set when the project changed TZ during the run, so the scenario's zone wasn't really tested.
+   * 'files': only those test files did it (node:test runs each file in its own process).
+   * 'run': it can't be pinned to files (Vitest workers run many files), so the whole run counts.
+   */
+  zoneOverride: { scope: 'files'; files: string[] } | { scope: 'run' } | null;
 }
 
 /**
@@ -34,6 +42,8 @@ export function scenarioEnv(
   scenario: Scenario | null,
   base: NodeJS.ProcessEnv,
   scriptEnv: Record<string, string> = {},
+  /** Where the register reports the project changing TZ. */
+  zoneReport?: string,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries({ ...base, ...scriptEnv })) {
@@ -52,6 +62,10 @@ export function scenarioEnv(
   env.TZ = scenario.zone;
   env.TZFUZZ_NOW = String(scenario.instant);
   env.TZFUZZ_TICK = scenario.tick ? '1' : '0';
+  if (zoneReport) {
+    env.TZFUZZ_ZONE = scenario.zone;
+    env.TZFUZZ_REPORT = zoneReport;
+  }
   // First, so the clock is installed before anything the project preloads with --import.
   env.NODE_OPTIONS = nodeOptions ? `--import ${REGISTER_URL} ${nodeOptions}` : `--import ${REGISTER_URL}`;
   return env;
@@ -86,6 +100,63 @@ function run(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: num
   });
 }
 
+/** One line the register wrote: a process saw TZ mean a different zone than the scenario. */
+interface ZoneReport {
+  file: string | null;
+  expected: string;
+  actual: string | null;
+}
+
+async function readZoneReports(file: string): Promise<ZoneReport[]> {
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch {
+    return []; // no process saw a change
+  }
+  const reports: ZoneReport[] = [];
+  for (const line of text.split('\n')) {
+    try {
+      if (line.trim()) reports.push(JSON.parse(line) as ZoneReport);
+    } catch {
+      // A torn line from a process that was killed mid-write: the others still count.
+    }
+  }
+  return reports;
+}
+
+/** For example `sets TZ to "UTC" during the run, so tests ran in "UTC" instead of "Asia/Tokyo"`. */
+function describeOverride({ expected, actual }: ZoneReport): string {
+  const instead = `instead of ${JSON.stringify(expected)}`;
+  if (actual === null) return `deletes TZ during the run, so tests ran in this machine's zone ${instead}`;
+  if (actual === '') return `sets TZ to "" during the run, so tests ran in UTC ${instead}`;
+  return `sets TZ to ${JSON.stringify(actual)} during the run, so tests ran in ${JSON.stringify(actual)} ${instead}`;
+}
+
+/**
+ * Turns the register's reports into warnings and a zoneOverride. A report from a process whose
+ * argv[1] is a test file in the results (node:test runs each file in its own process) covers only
+ * that file. Any other report (a Vitest worker, node:test with no isolation) covers the whole run.
+ */
+function zoneOverrideOf(reports: ZoneReport[], dir: string, tests: TestResult[]): Pick<RunResult, 'warnings' | 'zoneOverride'> {
+  if (reports.length === 0) return { warnings: [], zoneOverride: null };
+  const testFiles = new Set(tests.map((t) => t.file));
+  const files = new Set<string>();
+  let wholeRun = false;
+  const warnings = new Set<string>();
+  for (const report of reports) {
+    const file = report.file === null ? null : path.relative(dir, path.resolve(dir, report.file)).split(path.sep).join('/');
+    const where = file !== null && testFiles.has(file) ? file : null;
+    if (where) files.add(where);
+    else wholeRun = true;
+    warnings.add(`${where ?? 'the project'} ${describeOverride(report)}`);
+  }
+  return {
+    warnings: [...warnings],
+    zoneOverride: wholeRun ? { scope: 'run' } : { scope: 'files', files: [...files].sort() },
+  };
+}
+
 export interface RunOptions {
   /** Default 10 minutes. */
   timeoutMs?: number;
@@ -106,11 +177,19 @@ export async function runScenario(
   const tmp = await mkdtemp(path.join(tmpdir(), 'tzfuzz-'));
   try {
     const resultsFile = path.join(tmp, 'results.json');
+    const zoneReport = path.join(tmp, 'zone-report.jsonl');
     const command = adapter.command({ dir, resultsFile });
-    const env = scenarioEnv(scenario, process.env, command.env);
+    const env = scenarioEnv(scenario, process.env, command.env, zoneReport);
     const { exitCode, timedOut, output } = await run(command.args, dir, env, timeoutMs);
+    const reports = await readZoneReports(zoneReport);
     const done = { scenario, exitCode, output, durationMs: Math.round(performance.now() - started) };
-    const failed = (error: string): RunResult => ({ ...done, status: 'error', tests: [], error });
+    const failed = (error: string): RunResult => ({
+      ...done,
+      status: 'error',
+      tests: [],
+      error,
+      ...zoneOverrideOf(reports, dir, []),
+    });
 
     if (timedOut) return failed(`timed out after ${timeoutMs} ms`);
     let tests: TestResult[];
@@ -120,7 +199,7 @@ export async function runScenario(
       return failed(`no usable results (exit code ${exitCode}): ${(error as Error).message}`);
     }
     if (tests.length === 0) return failed(`no tests ran (exit code ${exitCode})`);
-    return { ...done, status: 'ok', tests };
+    return { ...done, status: 'ok', tests, ...zoneOverrideOf(reports, dir, tests) };
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

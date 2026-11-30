@@ -6,6 +6,11 @@ export interface ClockOptions {
   /** if true(default): fake time keeps moving forward from now
    *  if false: frozen at now */
   tick?: boolean;
+  /**
+   * Called on every use of the clock: `new Date(...)` with any arguments, `Date()`, `Date.now()`,
+   * and every Intl `format()`/`formatToParts()`. The register uses it to notice a project changing TZ.
+   */
+  onUse?: () => void;
 }
 
 let current: (() => void) | undefined;
@@ -20,7 +25,7 @@ export function isInstalled(): boolean {
  * `Intl.DateTimeFormat`'s `format()` and `formatToParts()` use fake now when given no date.
  * Returns a function that puts the real `Date` and `Intl` methods back.
  */
-export function installClock({ now, tick = true }: ClockOptions): () => void {
+export function installClock({ now, tick = true, onUse = () => {} }: ClockOptions): () => void {
   if (current) {
     throw new Error('tzfuzz: a fake clock is already installed');
   }
@@ -38,23 +43,30 @@ export function installClock({ now, tick = true }: ClockOptions): () => void {
   const fakeNow = tick
     ? () => start + Math.floor(perfNow() - installedAt)
     : () => start;
+  // What Date.now is while installed: the same function every time, so Date.now === Date.now.
+  const nowFn = () => {
+    onUse();
+    return fakeNow();
+  };
 
   const FakeDate = new Proxy(RealDate, {
     // new Date(...): only the no-argument form means "now". new Date(undefined) stays invalid.
     construct(target, args, newTarget) {
+      onUse();
       return Reflect.construct(target, args.length === 0 ? [fakeNow()] : args, newTarget);
     },
     // Date(...) without new ignores its arguments and returns now as a string.
     apply(target) {
+      onUse();
       return new target(fakeNow()).toString();
     },
     get(target, prop, receiver) {
-      return prop === 'now' ? fakeNow : Reflect.get(target, prop, receiver);
+      return prop === 'now' ? nowFn : Reflect.get(target, prop, receiver);
     },
   });
 
   // Patch Intl before touching Date: if it throws, nothing has changed yet.
-  const restoreIntl = patchIntl(fakeNow);
+  const restoreIntl = patchIntl(fakeNow, onUse);
 
   // Instances inherit `constructor` from Date.prototype. Point it at the proxy
   // so `date.constructor === Date` stays true while we're installed.
@@ -83,7 +95,7 @@ type FormatFn = (date?: Date | number) => string;
  * Patches both on the prototype (so existing formatters are covered too) and returns
  * a function that puts the original property descriptors back.
  */
-function patchIntl(fakeNow: () => number): () => void {
+function patchIntl(fakeNow: () => number, onUse: () => void): () => void {
   const proto = Intl.DateTimeFormat.prototype;
   const formatDesc = Object.getOwnPropertyDescriptor(proto, 'format');
   const partsDesc = Object.getOwnPropertyDescriptor(proto, 'formatToParts');
@@ -106,7 +118,10 @@ function patchIntl(fakeNow: () => number): () => void {
       if (!wrapper) {
         // The real getter throws a TypeError if `this` isn't a formatter.
         const realFormat: FormatFn = realFormatGetter.call(this);
-        wrapper = (date) => realFormat(orNow(date));
+        wrapper = (date) => {
+          onUse();
+          return realFormat(orNow(date));
+        };
         wrappers.set(this, wrapper);
       }
       return wrapper;
@@ -116,6 +131,7 @@ function patchIntl(fakeNow: () => number): () => void {
   Object.defineProperty(proto, 'formatToParts', {
     ...partsDesc,
     value: function formatToParts(this: Intl.DateTimeFormat, date?: Date | number) {
+      onUse();
       return realFormatToParts.call(this, orNow(date));
     },
   });

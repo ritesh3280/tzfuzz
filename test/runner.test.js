@@ -27,6 +27,12 @@ test('scenarioEnv: a scenario sets the zone, the clock and CI, with the register
   assert.equal(scenarioEnv(TOKYO_EARLY, {}).NODE_OPTIONS, `--import ${REGISTER}`);
   // Frozen scenarios (1 ms before a boundary) get TZFUZZ_TICK=0.
   assert.equal(scenarioEnv(scenario('UTC', 'before-midnight'), {}).TZFUZZ_TICK, '0');
+  // The zone check gets the scenario's zone and a report file, only when a report file is given.
+  const checked = scenarioEnv(TOKYO_EARLY, {}, {}, '/tmp/zone-report.jsonl');
+  assert.equal(checked.TZFUZZ_ZONE, 'Asia/Tokyo');
+  assert.equal(checked.TZFUZZ_REPORT, '/tmp/zone-report.jsonl');
+  assert.equal(scenarioEnv(TOKYO_EARLY, {}).TZFUZZ_ZONE, undefined);
+  assert.equal(scenarioEnv(null, {}, {}, '/tmp/zone-report.jsonl').TZFUZZ_ZONE, undefined);
 });
 
 test('scenarioEnv: settings a parent tzfuzz left behind are removed, and the base is not changed', () => {
@@ -149,6 +155,11 @@ test('runScenario: the Dandy check passes at UTC 00:30 and fails at Tokyo 00:30'
     const got = Object.fromEntries(run.tests.map((t) => [t.id, t.status]));
     assert.deepEqual(got, { ...want, 'test/dates.test.js > labs holidays today in UTC is today locally': dandy });
   }
+  // This project leaves TZ alone, so neither run reports a zone override.
+  for (const run of [utc, tokyo]) {
+    assert.equal(run.zoneOverride, null);
+    assert.deepEqual(run.warnings, []);
+  }
   const failure = byId(tokyo)['test/dates.test.js > labs holidays today in UTC is today locally'];
   assert.match(failure.message, /strictly equal/);
   assert.match(byId(utc)['test/dates.test.js > cleanup (hook)'].message, /teardown broke/);
@@ -188,4 +199,22 @@ test('runScenario: runs without usable results are errors, never passes', async 
 test('runScenario: a test script tzfuzz cannot run throws instead of failing every run', async () => {
   const broken = { ...nodeTestAdapter, command: () => nodeTestCommand('npm run build && node --test', '/tmp/r.json') };
   await assert.rejects(runScenario(fixture('node-basic'), broken, UTC_EARLY), /without a shell/);
+});
+
+test('runScenario: test files that change TZ themselves are reported, file by file', async () => {
+  // Each file only reads a fixed date, never "now". pins-utc sets TZ=UTC, unset deletes TZ,
+  // lowercase sets "asia/tokyo" (not resolved by Node, so a pin), alias sets ":Asia/Tokyo" (the
+  // scenario's own zone, so not a pin), clean leaves TZ alone.
+  const run = await runScenario(fixture('node-zone-pin'), nodeTestAdapter, TOKYO_EARLY);
+  assert.equal(run.status, 'ok', run.error);
+  assert.deepEqual(run.zoneOverride, { scope: 'files', files: ['test/lowercase.test.js', 'test/pins-utc.test.js', 'test/unset.test.js'] });
+  assert.deepEqual([...run.warnings].sort(), [
+    'test/lowercase.test.js sets TZ to "asia/tokyo" during the run, so tests ran in "asia/tokyo" instead of "Asia/Tokyo"',
+    'test/pins-utc.test.js sets TZ to "UTC" during the run, so tests ran in "UTC" instead of "Asia/Tokyo"',
+    "test/unset.test.js deletes TZ during the run, so tests ran in this machine's zone instead of \"Asia/Tokyo\"",
+  ]);
+  // The baseline has no scenario zone, so nothing is checked.
+  const baseline = await runScenario(fixture('node-zone-pin'), nodeTestAdapter, null);
+  assert.equal(baseline.zoneOverride, null);
+  assert.deepEqual(baseline.warnings, []);
 });
