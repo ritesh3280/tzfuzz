@@ -1,0 +1,29 @@
+{
+  "name": "tzfuzz",
+  "version": "0.1.0",
+  "description": "Find timezone and DST bugs by re-running your tests in generated zone and time scenarios",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "pretest": "npm run build",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ritesh3280/tzfuzz.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/ritesh3280/tzfuzz/issues"
+  },
+  "homepage": "https://github.com/ritesh3280/tzfuzz#readme",
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^7.0.2"
+  }
+}
