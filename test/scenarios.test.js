@@ -1,6 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ordinaryDay, instantsFor } from '../dist/scenarios.js';
+import {
+  ordinaryDay,
+  instantsFor,
+  buildScenarios,
+  extremeZones,
+  DEFAULT_ZONES,
+  QUICK_ZONES,
+  CATEGORIES,
+} from '../dist/scenarios.js';
 import { wallTime, toInstant, transitions } from '../dist/tz.js';
 import { installClock } from '../dist/clock/index.js';
 
@@ -148,6 +156,124 @@ test('instantsFor: same results under the fake clock', () => {
   const uninstall = installClock({ now: Date.UTC(2000, 0, 1) });
   try {
     assert.deepEqual(instantsFor(NY, 2026), before);
+  } finally {
+    uninstall();
+  }
+});
+
+// buildScenarios. Each preset is built once and shared, since a build takes up to ~0.5 s.
+// Counts assume tzdata 2025b-2026f, where the default zones' 2026 changes are the same.
+const QUICK = buildScenarios({ preset: 'quick', year: 2026 });
+const STANDARD = buildScenarios({ year: 2026 });
+const DEEP = buildScenarios({ preset: 'deep', year: 2026 });
+const CALENDAR = ['month-end', 'year-end', 'new-year', 'leap-day'];
+
+test('buildScenarios: preset sizes', () => {
+  assert.equal(QUICK.length, 24);
+  assert.equal(STANDARD.length, 87);
+  assert.equal(DEEP.length, 207);
+  assert.equal(DEFAULT_ZONES.length, 17);
+  assert.equal(QUICK_ZONES.length, 8);
+  assert.equal(CATEGORIES.length, 12);
+});
+
+test('buildScenarios: what standard contains', () => {
+  const ids = new Set(STANDARD.map((s) => s.id));
+  for (const key of [
+    'gap-2026-03-08-evening-before', 'gap-2026-03-08-1ms-before', 'gap-2026-03-08-at',
+    'overlap-2026-11-01-evening-before', 'overlap-2026-11-01-1ms-before', 'overlap-2026-11-01-at',
+  ]) {
+    assert.ok(ids.has(`America/New_York@${key}`), key);
+  }
+  // Change scenarios only for the four representative zones, calendar edges only for the extremes.
+  const zonesWith = (test) => [...new Set(STANDARD.filter(test).map((s) => s.zone))].sort();
+  assert.deepEqual(zonesWith((s) => s.category.startsWith('change-')), [
+    'America/New_York', 'Australia/Lord_Howe', 'Australia/Sydney', 'Europe/London',
+  ]);
+  assert.deepEqual(zonesWith((s) => CALENDAR.includes(s.category)), ['Pacific/Chatham', 'Pacific/Kiritimati', 'Pacific/Pago_Pago']);
+  // Every zone gets noon, early and late; midnight and before-midnight are in deep only.
+  for (const zone of DEFAULT_ZONES) {
+    for (const key of ['noon', 'early', 'late']) assert.ok(ids.has(`${zone}@${key}`), `${zone}@${key}`);
+  }
+  assert.ok(!STANDARD.some((s) => s.category === 'midnight' || s.category === 'before-midnight'));
+  // The only frozen runs are the 8 "1 ms before a change" ones.
+  const frozen = STANDARD.filter((s) => !s.tick);
+  assert.equal(frozen.length, 8);
+  assert.ok(frozen.every((s) => s.category === 'change-1ms-before'));
+});
+
+test('buildScenarios: ids are zone@key and unique, order is fixed, output is deterministic', () => {
+  for (const list of [QUICK, STANDARD, DEEP]) {
+    assert.equal(new Set(list.map((s) => s.id)).size, list.length);
+    for (const s of list) assert.equal(s.id, `${s.zone}@${s.key}`);
+  }
+  assert.deepEqual(buildScenarios({ year: 2026 }), STANDARD);
+  // Zone by zone in list order, then by time within a zone.
+  assert.deepEqual([...new Set(STANDARD.map((s) => s.zone))], [...DEFAULT_ZONES]);
+  for (let i = 1; i < STANDARD.length; i++) {
+    if (STANDARD[i].zone === STANDARD[i - 1].zone) assert.ok(STANDARD[i - 1].instant <= STANDARD[i].instant, STANDARD[i].id);
+  }
+});
+
+test('extremeZones: furthest ahead, furthest behind, then the furthest of the rest', () => {
+  assert.deepEqual(extremeZones(DEFAULT_ZONES, 2026), ['Pacific/Kiritimati', 'Pacific/Pago_Pago', 'Pacific/Chatham']);
+  assert.deepEqual(extremeZones(['America/New_York', 'America/Los_Angeles'], 2026), ['America/New_York', 'America/Los_Angeles']);
+  assert.deepEqual(extremeZones(['Asia/Tokyo'], 2026), ['Asia/Tokyo']);
+  assert.deepEqual(extremeZones([], 2026), []);
+  // Three zones at offset 0 on Jan 1: ties are broken by name, so the choice never varies.
+  assert.deepEqual(extremeZones(['UTC', 'Europe/London', 'Etc/GMT'], 2026), ['Etc/GMT', 'UTC', 'Europe/London']);
+});
+
+test('buildScenarios: zones replace the list, and the preset still decides the categories', () => {
+  // Los Angeles has changes but isn't one of standard's four representative zones, so this
+  // tells "named zones get changes" apart from "representative zones get changes".
+  const zones = ['America/Los_Angeles', 'Asia/Kolkata'];
+  assert.equal(buildScenarios({ preset: 'quick', zones, year: 2026 }).length, 6); // noon, early, late x 2
+  assert.equal(buildScenarios({ preset: 'deep', zones, year: 2026 }).length, 24); // 15 + 9
+  // Standard: every named zone gets its change scenarios, and in a list of two both are extreme.
+  const standard = buildScenarios({ zones, year: 2026 });
+  assert.equal(standard.length, 20); // Los Angeles 3 + 6 + 4, Kolkata 3 + 4
+  assert.equal(standard.filter((s) => s.zone === 'America/Los_Angeles' && s.category.startsWith('change-')).length, 6);
+  assert.equal(standard.filter((s) => s.category === 'year-end').length, 2);
+  // Repeated zones collapse.
+  assert.deepEqual(buildScenarios({ zones: ['UTC', 'UTC'], year: 2026 }), buildScenarios({ zones: ['UTC'], year: 2026 }));
+});
+
+test('buildScenarios: categories apply to every zone', () => {
+  const changeAt = buildScenarios({ categories: ['change-at'], year: 2026 });
+  assert.equal(changeAt.length, 18); // one per change, in each of the 9 default zones that change
+  assert.ok(changeAt.every((s) => s.category === 'change-at'));
+});
+
+test('buildScenarios: the same instant in one zone is one run', () => {
+  // In Khandyga in 2003, the evening before the New Year change is also the year-end instant.
+  const khandyga = buildScenarios({ preset: 'deep', zones: ['Asia/Khandyga'], year: 2003 });
+  const sameInstant = khandyga.filter((s) => s.instant === Date.UTC(2003, 11, 31, 14, 30));
+  assert.deepEqual(sameInstant.map((s) => s.id), ['Asia/Khandyga@gap-2004-01-01-evening-before']);
+  assert.equal(khandyga.length, instantsFor('Asia/Khandyga', 2003).length - 1);
+});
+
+test('buildScenarios: bad input and empty results throw', () => {
+  assert.throws(() => buildScenarios({ preset: 'medium', year: 2026 }), RangeError);
+  assert.throws(() => buildScenarios({ zones: [], year: 2026 }), RangeError);
+  assert.throws(() => buildScenarios({ zones: 'UTC', year: 2026 }), TypeError);
+  assert.throws(() => buildScenarios({ zones: ['Asia/Tokio'], year: 2026 }), RangeError);
+  assert.throws(() => buildScenarios({ categories: [], year: 2026 }), RangeError);
+  assert.throws(() => buildScenarios({ categories: ['dst-start'], year: 2026 }), RangeError);
+  assert.throws(() => buildScenarios({ year: 2026.5 }), RangeError);
+  assert.throws(() => buildScenarios({}), { name: 'TypeError', message: /year must be a number/ });
+  assert.throws(() => buildScenarios(), { name: 'TypeError', message: /year must be a number/ });
+  // An empty sweep would report zero failures and look like a pass.
+  assert.throws(() => buildScenarios({ zones: ['Asia/Kolkata'], categories: ['change-at'], year: 2026 }), {
+    name: 'RangeError',
+    message: /change-at gives nothing for Asia\/Kolkata in 2026/,
+  });
+});
+
+test('buildScenarios: same results under the fake clock', () => {
+  const uninstall = installClock({ now: Date.UTC(2000, 0, 1) });
+  try {
+    assert.deepEqual(buildScenarios({ year: 2026 }), STANDARD);
   } finally {
     uninstall();
   }

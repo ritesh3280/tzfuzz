@@ -1,4 +1,4 @@
-import { toInstant, transitions, wallTime, type Transition, type Wall } from './tz.js';
+import { offsetMinutes, toInstant, transitions, wallTime, type Transition, type Wall } from './tz.js';
 
 /** Which kind of edge case a scenario is. Presets and the CLI pick scenarios by category. */
 export type Category =
@@ -207,4 +207,164 @@ export function instantsFor(zone: string, year: number): ZoneInstant[] {
   calendar('leap-day', { year: leapYear, month: 2, day: 29 }, 12, 0, 'a leap day');
 
   return found.sort((a, b) => a.instant - b.instant);
+}
+
+/** The default zones, each picked for a reason. */
+export const DEFAULT_ZONES: readonly string[] = [
+  'UTC', // the control: no offset, never changes
+  'America/Los_Angeles', // US rules, 8 h behind UTC
+  'America/New_York', // US rules, 5 h behind UTC
+  'America/St_Johns', // a half-hour offset behind UTC (-3:30)
+  'America/Sao_Paulo', // behind UTC, no DST since 2019
+  'Europe/London', // EU rules, at UTC in winter
+  'Europe/Berlin', // EU rules, ahead of UTC
+  'Asia/Kolkata', // a half-hour offset ahead (+5:30), no DST
+  'Asia/Kathmandu', // a quarter-hour offset (+5:45)
+  'Asia/Shanghai', // +8, no DST: the Dandy bug
+  'Asia/Tokyo', // +9, no DST
+  'Australia/Sydney', // southern hemisphere, so DST is the other way round
+  'Australia/Lord_Howe', // DST that shifts by only 30 minutes
+  'Pacific/Auckland', // southern hemisphere, +13 in summer
+  'Pacific/Chatham', // +12:45 and +13:45
+  'Pacific/Kiritimati', // +14, the furthest ahead
+  'Pacific/Pago_Pago', // -11, nearly the furthest behind
+];
+
+/** The quick preset's zones: one for each way a zone can be unusual. */
+export const QUICK_ZONES: readonly string[] = [
+  'UTC', // the control
+  'America/Los_Angeles', // behind UTC, with DST
+  'America/St_Johns', // a half-hour offset, behind
+  'Asia/Kolkata', // a half-hour offset, ahead
+  'Asia/Shanghai', // the Dandy bug
+  'Australia/Sydney', // southern hemisphere
+  'Pacific/Kiritimati', // the furthest ahead
+  'Pacific/Pago_Pago', // the furthest behind
+];
+
+// Standard gives change scenarios to one zone per shape of change: US rules behind UTC,
+// EU rules at UTC, the southern hemisphere, and a 30-minute shift.
+const REPRESENTATIVE_CHANGE_ZONES: readonly string[] = [
+  'America/New_York',
+  'Europe/London',
+  'Australia/Sydney',
+  'Australia/Lord_Howe',
+];
+
+/** Every category, for checking input and for the CLI. */
+export const CATEGORIES: readonly Category[] = [
+  'noon', 'midnight', 'before-midnight', 'early', 'late',
+  'change-evening-before', 'change-1ms-before', 'change-at',
+  'month-end', 'year-end', 'new-year', 'leap-day',
+];
+const DAILY: readonly Category[] = ['noon', 'early', 'late'];
+const CALENDAR: readonly Category[] = ['month-end', 'year-end', 'new-year', 'leap-day'];
+
+export type Preset = 'quick' | 'standard' | 'deep';
+const PRESETS: readonly Preset[] = ['quick', 'standard', 'deep'];
+
+/** One run: TZ is set to `zone`, and the fake clock to `instant` (frozen when `tick` is false). */
+export interface Scenario extends ZoneInstant {
+  /** `zone@key`, for example `Asia/Shanghai@early`. `@` appears in neither part. */
+  id: string;
+  zone: string;
+}
+
+const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * The zones whose calendar edges are most likely to fall on a different UTC date: the zone
+ * furthest ahead of UTC, the one furthest behind, then the furthest from UTC of the rest, by
+ * offset on Jan 1 with ties broken by name. With fewer than 3 zones, all of them. Ranking only
+ * by distance from UTC would pick three zones ahead of it.
+ */
+export function extremeZones(zones: readonly string[], year: number): string[] {
+  const jan1 = new Date(0);
+  jan1.setUTCFullYear(year, 0, 1); // not Date.UTC, which turns years 0-99 into 1900-1999
+  const entries = [...new Set(zones)].map((zone) => ({ zone, offset: offsetMinutes(jan1.getTime(), zone) }));
+  if (entries.length === 0) return [];
+  entries.sort((a, b) => b.offset - a.offset || byName(a.zone, b.zone));
+  const ahead = entries[0];
+  const behind = entries[entries.length - 1];
+  const rest = entries
+    .filter((e) => e !== ahead && e !== behind)
+    .sort((a, b) => Math.abs(b.offset) - Math.abs(a.offset) || byName(a.zone, b.zone));
+  return [...new Set([ahead.zone, behind.zone, ...rest.slice(0, 1).map((e) => e.zone)])];
+}
+
+/** A non-empty array, without repeats. */
+function checkedList<T>(name: string, value: readonly T[]): T[] {
+  if (!Array.isArray(value)) throw new TypeError(`tzfuzz: ${name} must be an array, got ${typeof value}`);
+  if (value.length === 0) throw new RangeError(`tzfuzz: ${name} must not be empty`);
+  return [...new Set(value)];
+}
+
+export interface BuildOptions {
+  preset?: Preset;
+  /** Replaces the preset's zone list. The preset still decides which categories each zone gets. */
+  zones?: readonly string[];
+  /** Exactly these categories, for every zone, instead of the preset's choice. */
+  categories?: readonly Category[];
+  year: number;
+}
+
+/**
+ * The scenarios to run, zone by zone in list order, then in time order.
+ * - `quick`: QUICK_ZONES × noon, early and late (24 in 2026).
+ * - `standard` (default): DEFAULT_ZONES × noon, early and late, plus every change scenario for
+ *   four representative zones and the calendar edges for the three extreme zones (87 in 2026).
+ * - `deep`: every scenario for every default zone (207 in 2026).
+ * `zones` replaces the zone list and the preset still decides the categories: quick gives noon,
+ * early and late, deep gives everything, and standard gives every named zone its change scenarios.
+ * Throws instead of returning nothing, because an empty sweep would look like a pass.
+ */
+export function buildScenarios(
+  // The default lets a call with no options report the real problem: the year is missing.
+  { preset = 'standard', zones, categories, year }: BuildOptions = {} as BuildOptions,
+): Scenario[] {
+  if (!PRESETS.includes(preset)) {
+    throw new RangeError(`tzfuzz: preset must be quick, standard or deep, got ${String(preset)}`);
+  }
+  const zoneList = zones === undefined ? [...(preset === 'quick' ? QUICK_ZONES : DEFAULT_ZONES)] : checkedList('zones', zones);
+  const chosen = categories === undefined ? undefined : checkedList('categories', categories);
+  for (const category of chosen ?? []) {
+    if (!CATEGORIES.includes(category)) {
+      throw new RangeError(`tzfuzz: unknown category ${JSON.stringify(category)}, expected one of: ${CATEGORIES.join(', ')}`);
+    }
+  }
+
+  // Every zone first, which also checks each zone and the year before anything else happens.
+  const perZone = zoneList.map((zone) => ({ zone, instants: instantsFor(zone, year) }));
+  const extremes = extremeZones(zoneList, year);
+  const wanted = (zone: string, category: Category): boolean => {
+    if (chosen) return chosen.includes(category);
+    if (preset === 'deep') return true;
+    if (DAILY.includes(category)) return true;
+    if (preset === 'quick') return false;
+    // standard:
+    if (category.startsWith('change-')) return zones !== undefined || REPRESENTATIVE_CHANGE_ZONES.includes(zone);
+    if (CALENDAR.includes(category)) return extremes.includes(zone);
+    return false; // midnight and before-midnight are in deep only
+  };
+
+  const scenarios: Scenario[] = [];
+  for (const { zone, instants } of perZone) {
+    const seen = new Set<string>();
+    for (const instant of instants) {
+      if (!wanted(zone, instant.category)) continue;
+      // The same moment in the same zone is one run, whichever edge case found it first.
+      const run = `${instant.instant}|${instant.tick}`;
+      if (seen.has(run)) continue;
+      seen.add(run);
+      scenarios.push({ id: `${zone}@${instant.key}`, zone, ...instant });
+    }
+  }
+  if (scenarios.length === 0) {
+    // Only change-* categories can come up empty: every zone has daily and calendar instants.
+    throw new RangeError(
+      `tzfuzz: no scenarios match: ${(chosen ?? []).join(', ')} gives nothing for ${zoneList.join(', ')} in ${year} ` +
+        `(change-* categories need a zone whose offset changes that year)`,
+    );
+  }
+  return scenarios;
 }
