@@ -99,3 +99,50 @@ test('an invalid instant is rejected and nothing is installed', () => {
   assert.ok(!isInstalled());
   assert.equal(Date, RealDate);
 });
+
+// UTC so the expected strings don't depend on this machine's time zone.
+const DAY = { timeZone: 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' };
+const DTF = Intl.DateTimeFormat.prototype;
+const realFormatDesc = Object.getOwnPropertyDescriptor(DTF, 'format');
+const realPartsDesc = Object.getOwnPropertyDescriptor(DTF, 'formatToParts');
+
+test('Intl format() and formatToParts() with no date use fake now', () => {
+  install({ now: AT, tick: false });
+  const f = new Intl.DateTimeFormat('en-US', DAY);
+  assert.equal(f.format(), '03/08/2026');
+  assert.equal(f.format(undefined), '03/08/2026');
+  assert.deepEqual(f.formatToParts(), f.formatToParts(AT));
+  assert.equal(f.formatToParts().find((p) => p.type === 'month').value, '03');
+});
+
+test('Intl formatting of explicit dates is unchanged', () => {
+  install({ now: AT, tick: false });
+  const f = new Intl.DateTimeFormat('en-US', DAY);
+  assert.equal(f.format(0), '01/01/1970');
+  assert.equal(f.format(null), '01/01/1970');
+  assert.equal(f.format(RealDate.UTC(2000, 0, 15)), '01/15/2000');
+});
+
+test('Intl format stays bound and cached, including formatters made before install', () => {
+  const early = new Intl.DateTimeFormat('en-US', DAY);
+  install({ now: AT, tick: false });
+  const f = new Intl.DateTimeFormat('en-US', DAY);
+  assert.equal(f.format, f.format);
+  const detached = f.format;
+  assert.equal(detached(), '03/08/2026');
+  assert.deepEqual([AT, 0].map(f.format), ['03/08/2026', '01/01/1970']);
+  assert.equal(early.format(), '03/08/2026');
+});
+
+test('Intl methods still reject a this that is not a formatter', () => {
+  install({ now: AT });
+  assert.throws(() => DTF.format, TypeError);
+  assert.throws(() => DTF.formatToParts.call({}), TypeError);
+});
+
+test('uninstall restores the original Intl methods', () => {
+  install({ now: AT });
+  uninstall();
+  assert.deepEqual(Object.getOwnPropertyDescriptor(DTF, 'format'), realFormatDesc);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(DTF, 'formatToParts'), realPartsDesc);
+});
