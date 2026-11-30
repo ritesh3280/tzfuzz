@@ -1,11 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wallTime, offsetMinutes } from '../dist/tz.js';
+import { wallTime, offsetMinutes, toInstant } from '../dist/tz.js';
 import { installClock } from '../dist/clock/index.js';
 
 const JAN = Date.UTC(2026, 0, 15, 12); // northern winter, southern summer
 const JUL = Date.UTC(2026, 6, 15, 12); // northern summer, southern winter
-const LIMIT = 8.64e15 - 2 * 86_400_000; // tz.ts keeps 2 days inside Date's range
+const DAY = 86_400_000;
+const LIMIT = 8.64e15 - 2 * DAY; // tz.ts keeps 2 days inside Date's range
+const NY = 'America/New_York';
+const iso = (t) => new Date(t).toISOString();
+
+// Section 3's default zones plus two with unusual DST: Casablanca (Ramadan) and Troll (2 hours).
+const TEST_ZONES = [
+  'UTC', 'America/Los_Angeles', 'America/New_York', 'America/St_Johns', 'America/Sao_Paulo',
+  'Europe/London', 'Europe/Berlin', 'Asia/Kolkata', 'Asia/Kathmandu', 'Asia/Shanghai',
+  'Asia/Tokyo', 'Australia/Sydney', 'Australia/Lord_Howe', 'Pacific/Auckland', 'Pacific/Chatham',
+  'Pacific/Kiritimati', 'Pacific/Pago_Pago', 'Africa/Casablanca', 'Antarctica/Troll',
+];
+
+// A fixed-seed random number generator, so a failure always reproduces.
+function seededRandom(seed) {
+  return () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+}
 
 // Builds an instant without Date.UTC, which turns years 0-99 into 1900-1999.
 function utc(year, month = 1, day = 1) {
@@ -74,16 +90,9 @@ test('offsetMinutes keeps sub-minute historical offsets that getTimezoneOffset t
 
 test('wallTime and offsetMinutes agree with Date, an independent implementation', () => {
   // Date's local getters compute wall times separately from Intl.formatToParts.
-  const zones = [
-    'UTC', 'America/Los_Angeles', 'America/New_York', 'America/St_Johns', 'America/Sao_Paulo',
-    'Europe/London', 'Europe/Berlin', 'Asia/Kolkata', 'Asia/Kathmandu', 'Asia/Shanghai',
-    'Asia/Tokyo', 'Australia/Sydney', 'Australia/Lord_Howe', 'Pacific/Auckland', 'Pacific/Chatham',
-    'Pacific/Kiritimati', 'Pacific/Pago_Pago', 'Africa/Casablanca', 'Antarctica/Troll',
-  ];
-  let seed = 42; // fixed seed, so a failure always reproduces
-  const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+  const random = seededRandom(42);
   const ranges = [[utc(1900), utc(2100)], [-LIMIT, LIMIT]];
-  for (const zone of zones) {
+  for (const zone of TEST_ZONES) {
     inZone(zone, () => {
       for (const [from, to] of ranges) {
         for (let i = 0; i < 100; i++) {
@@ -184,4 +193,173 @@ test('unknown or missing zones throw instead of falling back', () => {
   assert.throws(() => offsetMinutes(JAN, 'Mars/Base'), RangeError);
   // Without the check this would quietly use this process's own zone.
   assert.throws(() => wallTime(JAN, undefined), TypeError);
+});
+
+// toInstant: wall time -> instant.
+
+test('toInstant: an ordinary wall time is exact, and prefer makes no difference', () => {
+  for (const prefer of ['compatible', 'earlier', 'later']) {
+    const wall = { year: 2026, month: 3, day: 8, hour: 0, minute: 30 };
+    assert.deepEqual(toInstant(wall, 'Asia/Kolkata', prefer), { instant: Date.UTC(2026, 2, 7, 19, 0), kind: 'exact' });
+  }
+});
+
+test('toInstant: a New York gap and overlap with each prefer', () => {
+  const gap = { year: 2026, month: 3, day: 8, hour: 2, minute: 30 }; // clocks jump from 02:00 to 03:00
+  const overlap = { year: 2026, month: 11, day: 1, hour: 1, minute: 30 }; // clocks repeat 01:00-02:00
+  const cases = [
+    [gap, 'compatible', 'gap', '2026-03-08T07:30:00.000Z'], // 03:30 EDT
+    [gap, 'later', 'gap', '2026-03-08T07:30:00.000Z'],
+    [gap, 'earlier', 'gap', '2026-03-08T06:30:00.000Z'], // 01:30 EST
+    [overlap, 'compatible', 'overlap', '2026-11-01T05:30:00.000Z'], // the first 01:30, EDT
+    [overlap, 'earlier', 'overlap', '2026-11-01T05:30:00.000Z'],
+    [overlap, 'later', 'overlap', '2026-11-01T06:30:00.000Z'], // the second 01:30, EST
+  ];
+  for (const [wall, prefer, kind, want] of cases) {
+    const result = toInstant(wall, NY, prefer);
+    assert.equal(result.kind, kind, `${wall.month}/${wall.day} ${prefer}`);
+    assert.equal(iso(result.instant), want, `${wall.month}/${wall.day} ${prefer}`);
+  }
+});
+
+test('toInstant: the exact edges of the New York gap and overlap, to the millisecond', () => {
+  const at = (month, day, hour, minute = 0, second = 0, ms = 0) =>
+    toInstant({ year: 2026, month, day, hour, minute, second, ms }, NY);
+  const cases = [
+    [at(3, 8, 1, 59, 59, 999), 'exact', '2026-03-08T06:59:59.999Z'],
+    [at(3, 8, 2), 'gap', '2026-03-08T07:00:00.000Z'], // first missing millisecond
+    [at(3, 8, 2, 59, 59, 999), 'gap', '2026-03-08T07:59:59.999Z'], // last missing millisecond
+    [at(3, 8, 3), 'exact', '2026-03-08T07:00:00.000Z'],
+    [at(11, 1, 0, 59, 59, 999), 'exact', '2026-11-01T04:59:59.999Z'],
+    [at(11, 1, 1), 'overlap', '2026-11-01T05:00:00.000Z'],
+    [at(11, 1, 1, 59, 59, 999), 'overlap', '2026-11-01T05:59:59.999Z'],
+    [at(11, 1, 2), 'exact', '2026-11-01T07:00:00.000Z'],
+  ];
+  for (const [result, kind, want] of cases) {
+    assert.equal(result.kind, kind, want);
+    assert.equal(iso(result.instant), want);
+  }
+});
+
+test('toInstant: unusual gaps and overlaps', () => {
+  const cases = [
+    // A 30-minute gap: 02:15 becomes 02:45.
+    ['Australia/Lord_Howe', { year: 2026, month: 10, day: 4, hour: 2, minute: 15 }, 'compatible', 'gap', '2026-10-03T15:45:00.000Z'],
+    // A 30-minute overlap.
+    ['Australia/Lord_Howe', { year: 2026, month: 4, day: 5, hour: 1, minute: 45 }, 'earlier', 'overlap', '2026-04-04T14:45:00.000Z'],
+    ['Australia/Lord_Howe', { year: 2026, month: 4, day: 5, hour: 1, minute: 45 }, 'later', 'overlap', '2026-04-04T15:15:00.000Z'],
+    // Ramadan: Morocco's clocks go back in February, so this overlap is in "spring".
+    ['Africa/Casablanca', { year: 2026, month: 2, day: 15, hour: 2, minute: 30 }, 'earlier', 'overlap', '2026-02-15T01:30:00.000Z'],
+    ['Africa/Casablanca', { year: 2026, month: 2, day: 15, hour: 2, minute: 30 }, 'later', 'overlap', '2026-02-15T02:30:00.000Z'],
+    // A 2-hour gap: 02:00 becomes 04:00, or 00:00 shifting back.
+    ['Antarctica/Troll', { year: 2026, month: 3, day: 29, hour: 2 }, 'compatible', 'gap', '2026-03-29T02:00:00.000Z'],
+    ['Antarctica/Troll', { year: 2026, month: 3, day: 29, hour: 2 }, 'earlier', 'gap', '2026-03-29T00:00:00.000Z'],
+    // Samoa skipped Dec 30, 2011 entirely: noon that day becomes noon on Dec 31.
+    ['Pacific/Apia', { year: 2011, month: 12, day: 30, hour: 12 }, 'compatible', 'gap', '2011-12-30T22:00:00.000Z'],
+  ];
+  for (const [zone, wall, prefer, kind, want] of cases) {
+    const result = toInstant(wall, zone, prefer);
+    assert.equal(result.kind, kind, `${zone} ${prefer}`);
+    assert.equal(iso(result.instant), want, `${zone} ${prefer}`);
+  }
+  // What the clock shows at the shifted instants.
+  assert.equal(wallTime(Date.parse('2026-10-03T15:45:00Z'), 'Australia/Lord_Howe').minute, 45);
+  assert.equal(wallTime(Date.parse('2026-03-29T02:00:00Z'), 'Antarctica/Troll').hour, 4);
+  assert.equal(wallTime(Date.parse('2011-12-30T22:00:00Z'), 'Pacific/Apia').day, 31);
+});
+
+test('toInstant is exact for historical offsets that include seconds', () => {
+  // Blantyre was 2:10:18 ahead of UTC in 1900. This can't tell whole milliseconds from
+  // minutes * 60000: that error (1e-9 ms) is below float resolution for any real instant.
+  assert.deepEqual(toInstant({ year: 1900, month: 6, day: 1, hour: 12 }, 'Africa/Blantyre'), {
+    instant: Date.UTC(1900, 5, 1, 9, 49, 42),
+    kind: 'exact',
+  });
+});
+
+test('toInstant: wall times that are not real throw a RangeError', () => {
+  const day = { year: 2026, month: 3, day: 8 };
+  const bad = [
+    { year: 2026, month: 2, day: 30 },
+    { year: 2026, month: 2, day: 29 }, // 2026 isn't a leap year
+    { year: 2026, month: 0, day: 1 },
+    { year: 2026, month: 13, day: 1 },
+    { ...day, hour: 24 },
+    { ...day, hour: -1 },
+    { ...day, minute: 60 },
+    { ...day, second: 60 }, // JavaScript has no leap seconds
+    { ...day, ms: 1000 },
+    { ...day, hour: 1.5 },
+    { ...day, hour: NaN },
+  ];
+  for (const wall of bad) {
+    assert.throws(() => toInstant(wall, 'UTC'), RangeError, JSON.stringify(wall));
+  }
+  // Checked by message too: without the range check these would still throw, but later and unclearly.
+  for (const wall of [{ year: 275760, month: 9, day: 12 }, { year: 300000, month: 1, day: 1 }]) {
+    assert.throws(() => toInstant(wall, 'UTC'), { name: 'RangeError', message: /outside the supported range/ }, JSON.stringify(wall));
+  }
+  assert.equal(toInstant({ year: 2028, month: 2, day: 29 }, 'UTC').kind, 'exact'); // a real leap day
+  assert.equal(toInstant({ year: 275760, month: 9, day: 1 }, 'UTC').kind, 'exact'); // still inside
+});
+
+test('toInstant: missing or non-number fields throw a TypeError', () => {
+  const bad = [
+    undefined,
+    null,
+    '2026-03-08',
+    new Date(JAN),
+    { year: 2026, month: 3 },
+    { year: '2026', month: 3, day: 8 },
+    { year: 2026, month: 3, day: 8, hour: null },
+  ];
+  for (const wall of bad) {
+    assert.throws(() => toInstant(wall, 'UTC'), TypeError, String(wall));
+  }
+});
+
+test('toInstant: optional fields default to 0, odd years work, and a Wall from wallTime fits', () => {
+  assert.equal(toInstant({ year: 2026, month: 3, day: 8 }, 'UTC').instant, Date.UTC(2026, 2, 8));
+  assert.equal(toInstant({ year: 2026, month: 3, day: 8, hour: undefined }, 'UTC').instant, Date.UTC(2026, 2, 8));
+  for (const year of [-50, 0, 50]) {
+    assert.equal(toInstant({ year, month: 6, day: 1 }, 'UTC').instant, utc(year, 6, 1), `year ${year}`);
+  }
+  const t = Date.UTC(2026, 2, 8, 7, 0, 5, 123);
+  assert.equal(toInstant(wallTime(t, NY), NY).instant, t);
+});
+
+test('toInstant: a misspelled prefer or a bad zone throws', () => {
+  assert.throws(() => toInstant({ year: 2026, month: 3, day: 8 }, 'UTC', 'earliest'), RangeError);
+  assert.throws(() => toInstant({ year: 2026, month: 3, day: 8 }, 'Asia/Tokio'), RangeError);
+});
+
+test('toInstant: same answers under the fake clock', () => {
+  const wall = { year: 2026, month: 11, day: 1, hour: 1, minute: 30 };
+  const both = () => [toInstant(wall, NY, 'earlier'), toInstant(wall, NY, 'later')];
+  const before = both();
+  const uninstall = installClock({ now: Date.UTC(2000, 0, 1) });
+  try {
+    assert.deepEqual(both(), before);
+  } finally {
+    uninstall();
+  }
+});
+
+test('toInstant(wallTime(t)) gives back t, through 2026 and across the full range', () => {
+  const random = seededRandom(7);
+  const far = LIMIT - 2 * DAY; // toInstant needs a day of room on each side of the wall time
+  for (const zone of TEST_ZONES) {
+    const instants = [];
+    for (let t = Date.UTC(2026, 0, 1); t < Date.UTC(2027, 0, 1); t += 12 * 3_600_000 + 7) instants.push(t);
+    for (let i = 0; i < 50; i++) instants.push(Math.floor(-far + random() * 2 * far));
+    for (const t of instants) {
+      const wall = wallTime(t, zone);
+      const earlier = toInstant(wall, zone, 'earlier');
+      const later = toInstant(wall, zone, 'later');
+      const label = `${zone} at ${t}`;
+      // A wall time that actually happened can't be in a gap.
+      assert.notEqual(earlier.kind, 'gap', label);
+      assert.ok(earlier.instant === t || later.instant === t, label);
+    }
+  }
 });

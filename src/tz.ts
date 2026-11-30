@@ -9,6 +9,15 @@ export interface Wall {
   ms: number;
 }
 
+/** A wall time to look up. `hour`, `minute`, `second` and `ms` default to 0. */
+export type WallInput = Pick<Wall, 'year' | 'month' | 'day'> &
+  Partial<Pick<Wall, 'hour' | 'minute' | 'second' | 'ms'>>;
+
+/** How toInstant picks an instant; the same names and meanings as Temporal's `disambiguation`. */
+export type Prefer = 'compatible' | 'earlier' | 'later';
+
+const DAY = 86_400_000;
+
 // Creating a formatter costs about 10x more than using one, so keep one per zone.
 // Keyed by the caller's string: resolvedOptions().timeZone renames zones
 // (Asia/Kolkata becomes Asia/Calcutta), and tzfuzz shows users the name they gave.
@@ -43,7 +52,7 @@ function formatter(zone: string): Intl.DateTimeFormat {
 
 // Date's range is ±8.64e15 ms. Keep 2 days of margin: near the edges a wall time can fall
 // outside that range (zones are up to 14 h from UTC), and toInstant looks a day either side.
-const LIMIT = 8.64e15 - 2 * 86_400_000;
+const LIMIT = 8.64e15 - 2 * DAY;
 
 function checkInstant(instantMs: number): void {
   // A missing instant would make formatToParts use "now" (fake now under the clock).
@@ -85,11 +94,102 @@ function wallAsUtc(wall: Wall): number {
 }
 
 /**
+ * The zone's offset in whole milliseconds. Use this inside tz.ts instead of offsetMinutes * 60000,
+ * which doesn't always convert back exactly (Blantyre's 1900 offset comes back as 7818000.000000001).
+ * That error is far below float resolution for any real instant, so it changes no result today,
+ * but whole milliseconds are exact by construction instead of by luck.
+ */
+function offsetMs(instantMs: number, zone: string): number {
+  return wallAsUtc(wallTime(instantMs, zone)) - instantMs;
+}
+
+/**
  * How many minutes `zone` is ahead of UTC at `instantMs`: India is +330, Newfoundland -210.
  * That's the opposite sign from Date.prototype.getTimezoneOffset(), which gives -330 for India.
  * Can be fractional where zones used local mean time (Kolkata in 1850: 353.47, Monrovia until
  * 1972: -44.5). getTimezoneOffset() truncates those to whole minutes; this doesn't.
  */
 export function offsetMinutes(instantMs: number, zone: string): number {
-  return (wallAsUtc(wallTime(instantMs, zone)) - instantMs) / 60000;
+  return offsetMs(instantMs, zone) / 60000;
+}
+
+const WALL_FIELDS = ['year', 'month', 'day', 'hour', 'minute', 'second', 'ms'] as const;
+
+function describe(wall: Wall): string {
+  const pad = (n: number, width = 2) => String(n).padStart(width, '0');
+  return `${wall.year}-${pad(wall.month)}-${pad(wall.day)} ${pad(wall.hour)}:${pad(wall.minute)}:${pad(wall.second)}.${pad(wall.ms, 3)}`;
+}
+
+/**
+ * Checks a wall time and reads it as if it were UTC. Date silently rolls impossible values
+ * over (Feb 30 becomes Mar 2, hour 24 the next day), so every field is read back afterwards.
+ */
+function checkedWallAsUtc(input: WallInput): number {
+  if (typeof input !== 'object' || input === null) {
+    throw new TypeError(`tzfuzz: wall time must be an object, got ${input === null ? 'null' : typeof input}`);
+  }
+  const wall = {} as Wall;
+  for (const field of WALL_FIELDS) {
+    const value: unknown = input[field as keyof WallInput];
+    const optional = field !== 'year' && field !== 'month' && field !== 'day';
+    if (value === undefined && optional) {
+      wall[field] = 0;
+    } else if (typeof value !== 'number') {
+      throw new TypeError(`tzfuzz: wall.${field} must be a number, got ${value === null ? 'null' : typeof value}`);
+    } else if (!Number.isInteger(value)) {
+      throw new RangeError(`tzfuzz: wall.${field} must be a whole number, got ${value}`);
+    } else {
+      wall[field] = value;
+    }
+  }
+  const utc = wallAsUtc(wall);
+  // toInstant looks a day either side, and those instants must pass checkInstant.
+  if (Number.isNaN(utc) || Math.abs(utc) > LIMIT - DAY) {
+    throw new RangeError(`tzfuzz: wall time ${describe(wall)} is outside the supported range`);
+  }
+  const back = new Date(utc);
+  const readBack = [
+    back.getUTCFullYear(), back.getUTCMonth() + 1, back.getUTCDate(),
+    back.getUTCHours(), back.getUTCMinutes(), back.getUTCSeconds(), back.getUTCMilliseconds(),
+  ];
+  if (WALL_FIELDS.some((field, i) => readBack[i] !== wall[field])) {
+    throw new RangeError(`tzfuzz: ${describe(wall)} is not a real date and time`);
+  }
+  return utc;
+}
+
+/**
+ * The instant at which a clock in `zone` shows `wall`. Usually there is one (`exact`). Where the
+ * offset changes there can be two (`overlap`: the clocks went back and repeat this time) or none
+ * (`gap`: the clocks jumped over it). `prefer` chooses, like Temporal's `disambiguation`:
+ * - `compatible` (default): the earlier one in an overlap; in a gap, shift forward by the gap.
+ * - `earlier`: the earlier one in an overlap; in a gap, shift back by the gap.
+ * - `later`: the later one in an overlap; in a gap, shift forward by the gap.
+ */
+export function toInstant(
+  wall: WallInput,
+  zone: string,
+  prefer: Prefer = 'compatible',
+): { instant: number; kind: 'exact' | 'gap' | 'overlap' } {
+  if (prefer !== 'compatible' && prefer !== 'earlier' && prefer !== 'later') {
+    throw new RangeError(`tzfuzz: prefer must be "compatible", "earlier" or "later", got ${String(prefer)}`);
+  }
+  const utc = checkedWallAsUtc(wall);
+  // Near an offset change, the only possible offsets are the ones on either side of it.
+  // A day is wider than any change (Samoa's was 24 h) and much narrower than the time between
+  // two changes (at least 7 days in every zone from 1900 to 2037).
+  const withOffsetBefore = utc - offsetMs(utc - DAY, zone);
+  const withOffsetAfter = utc - offsetMs(utc + DAY, zone);
+  // Away from a change the two candidates are the same instant, so count it once.
+  const matches = [...new Set([withOffsetBefore, withOffsetAfter])].filter(
+    (instant) => instant + offsetMs(instant, zone) === utc,
+  );
+  if (matches.length === 1) return { instant: matches[0], kind: 'exact' };
+  // Choose by value, not by position: `earlier` is the smaller instant, `later` the larger.
+  if (matches.length === 2) {
+    return { instant: prefer === 'later' ? Math.max(...matches) : Math.min(...matches), kind: 'overlap' };
+  }
+  const shiftedBack = Math.min(withOffsetBefore, withOffsetAfter);
+  const shiftedForward = Math.max(withOffsetBefore, withOffsetAfter);
+  return { instant: prefer === 'earlier' ? shiftedBack : shiftedForward, kind: 'gap' };
 }
