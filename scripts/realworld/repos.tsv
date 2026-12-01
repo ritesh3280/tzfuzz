@@ -1,0 +1,48 @@
+# repo	test script override (- keeps the repo's own)	setup command after install (-)
+hustcc/timeago.js	vitest run	-
+node-cron/node-cron	vitest run	-
+formkit/tempo	-	-
+date-fns/date-fns	vitest run	-
+date-fns/tz	-	-
+date-fns/utc	TZ=Asia/Kolkata vitest run	-
+knowledgecode/date-and-time	-	-
+urin/qrono	-	-
+CCCrafts/punctual	-	-
+inukshuk/edtf.js	-	-
+Shmulik-Kravitz/jewish-date	vitest run --config ./config/vitest/vitest.config.ts	-
+hyunbinseo/holidays-kr	-	-
+majidh1/JalaliDatePicker	-	-
+sindresorhus/parse-ms	node --test	-
+sindresorhus/pretty-ms	node --test	-
+vvo/tzdb	node --test test/**/*.test.ts	npx tsdown
+P4sca1/cron-schedule	-	-
+jamescowling/cronvex	-	-
+xrutayisire/react-js-cron	-	-
+onury/tasktimer	-	-
+nestjs/schedule	vitest run	-
+noxify/vorsteh-queue	-	-
+Vuepic/vue-datepicker	vitest run	-
+vkurko/calendar	-	-
+WickyNilliams/cally	-	-
+WesSouza/calendar-base	-	-
+ManukMinasyan/vue-functional-calendar	-	-
+PawanKolhe/color-calendar	-	-
+huybuidac/shadcn-datetime-picker	-	-
+ndom91/react-timezone-select	-	pnpm run build
+samsam-ahmadi/react-trip-date	-	-
+whitphx/react-ymd-date-select	-	-
+Zesor/calendarkit-pro	-	npm run css
+grubersjoe/react-activity-calendar	vitest run	-
+schedule-x/schedule-x	vitest run	-
+natelindev/tsdav	-	-
+add2cal/add-to-calendar-button	node --test test/ssr-node/field-text.test.mjs test/ssr-node/ical-security.test.mjs test/ssr-node/ical-generation.test.mjs test/ssr-node/description-*.test.mjs	node test/test-prep.js
+alexpfau/calendar-card-pro	-	-
+totaldebug/atomic-calendar-revive	-	-
+superdingo101/daylight-calendar-card	-	-
+xyxc0673/calendar-remark	-	-
+cpulvermacher/time-travel	-	-
+SmetDenis/obsidian-frontmatter-date-manager	-	-
+karanshukla/openresto	-	-
+MuffinTheDragon/daily-habit-tracker	-	-
+iNikAnn/DoHabit	-	-
+verygoodplugins/mcp-toggl	-	-
