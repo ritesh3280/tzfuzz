@@ -16,7 +16,7 @@ test('today is 24 hours long', () => {
 });
 
 test('the offset from UTC is a whole number of hours', () => {
-  assert.equal(new Date().getTimezoneOffset() % 60, 0);
+  assert.ok(new Date().getTimezoneOffset() % 60 === 0);
 });
 
 test('it is not November', () => {

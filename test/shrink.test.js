@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { findWindow, runTimeoutMs } from '../dist/shrink.js';
+import { findWindow, findZones, failureRunner, ownScenario, summarizeZones, changeKindOf, runTimeoutMs } from '../dist/shrink.js';
 import { runScenario } from '../dist/runner.js';
 import { nodeTestAdapter } from '../dist/adapters/node-test.js';
-import { buildScenarios } from '../dist/scenarios.js';
+import { buildScenarios, DEFAULT_ZONES } from '../dist/scenarios.js';
 
 const SHRINK_DIR = fileURLToPath(new URL('./fixtures/node-shrink', import.meta.url));
 const MINUTE = 60_000;
@@ -201,4 +201,147 @@ test('findWindow: every run keeps the starting scenario’s tick setting', async
     await findWindow({ scenario: { ...TOKYO_NOON, tick }, result: RESULT, rerunMs: 300 }, { dir: '/p', adapter: nodeTestAdapter, run });
     assert.ok(calls.length > 0 && calls.every((c) => c.tick === tick), String(tick));
   }
+});
+
+const offsetOf = (instant, zone) => {
+  const match = /GMT(?:([+-])(\d{2}):(\d{2}))?/.exec(localParts(instant, zone).offset);
+  return match[1] ? (match[1] === '-' ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3])) : 0;
+};
+
+function oracleLocal0030OnJune15(zone) {
+  let instant = Date.UTC(2026, 5, 15, 0, 30);
+  for (let i = 0; i < 3; i++) instant = Date.UTC(2026, 5, 15, 0, 30) - offsetOf(instant, zone) * MINUTE;
+  return instant;
+}
+
+function oracleFallBack2026(zone) {
+  for (let t = Date.UTC(2026, 0, 1); t < Date.UTC(2027, 0, 1); t += HOUR) {
+    if (offsetOf(t + HOUR, zone) < offsetOf(t, zone)) {
+      let low = t;
+      let high = t + HOUR;
+      while (high - low > MINUTE) {
+        const middle = low + Math.floor((high - low) / 2 / MINUTE) * MINUTE;
+        if (offsetOf(middle, zone) < offsetOf(t, zone)) high = middle;
+        else low = middle;
+      }
+      return high;
+    }
+  }
+  return null;
+}
+
+const WHOLE_HOUR = (zone) => (instant) => offsetOf(instant, zone) % 60 !== 0;
+
+for (const [label, zone, category, title, pickInstant, fails, summary, pick] of [
+  ['the Shanghai date check at early', 'Asia/Shanghai', 'early', 'today in UTC is today locally', oracleLocal0030OnJune15, ORACLES['today in UTC is today locally'], 'ahead-of-utc'],
+  ['New York’s day length at its fall-back', 'America/New_York', 'change-at', 'today is 24 hours long', oracleFallBack2026, ORACLES['today is 24 hours long'], 'every-zone', (all) => all.at(-1)],
+  ['the whole-hour offset at Kolkata early', 'Asia/Kolkata', 'early', 'the offset from UTC is a whole number of hours', oracleLocal0030OnJune15, WHOLE_HOUR, 'listed'],
+]) {
+  test(`findZones: ${label}, each zone at its own scenario, as an Intl oracle computes it`, async () => {
+    const start = await failingStart(scenarioIn(zone, category, pick), title);
+    const found = await findZones(start, { dir: SHRINK_DIR, adapter: nodeTestAdapter, year: 2026 });
+    const expected = [...DEFAULT_ZONES].sort().map((z) => {
+      const instant = pickInstant(z);
+      if (instant === null) return { zone: z, status: 'not applicable', instant: null, offsetMinutes: null };
+      return { zone: z, status: fails(z)(instant) ? 'failed' : 'passed', instant, offsetMinutes: offsetOf(instant, z) };
+    });
+    assert.deepEqual(found.zones, expected);
+    assert.equal(found.summary, summary);
+    assert.equal(found.stopped, undefined);
+    assert.equal(found.runs, expected.filter((z) => z.status !== 'not applicable').length);
+  });
+}
+
+const row = (zone, offsetMinutes, status) => ({ zone, status, instant: 0, offsetMinutes });
+const AHEAD = [row('A', 60, 'failed'), row('B', 330, 'failed'), row('U', 0, 'passed'), row('W', -300, 'passed')];
+
+test('summarizeZones: each summary needs the failing zones to be exactly those zones', () => {
+  assert.equal(summarizeZones(AHEAD), 'ahead-of-utc');
+  assert.equal(summarizeZones([...AHEAD.slice(0, 3), row('W', -300, 'failed')]), 'not-utc');
+  assert.equal(summarizeZones([row('A', 60, 'failed'), row('B', 330, 'passed'), row('U', 0, 'passed'), row('W', -300, 'passed')]), 'listed');
+  assert.equal(summarizeZones([row('A', 60, 'passed'), row('U', 0, 'passed'), row('W', -300, 'failed'), row('X', -600, 'failed')]), 'behind-utc');
+  assert.equal(summarizeZones([row('A', 60, 'passed'), row('U', 0, 'failed'), row('W', -300, 'failed')]), 'listed');
+  assert.equal(summarizeZones([row('A', 60, 'failed'), row('U', 0, 'passed'), row('W', -300, 'failed')]), 'not-utc');
+  assert.equal(summarizeZones([row('A', 60, 'failed'), row('U', 0, 'failed'), row('W', -300, 'passed')]), 'listed');
+});
+
+test('summarizeZones: every-zone wins when all applicable zones fail, and nothing is claimed from partial or empty data', () => {
+  assert.equal(summarizeZones([row('A', 60, 'failed'), row('B', 120, 'failed'), row('N', null, 'not applicable')]), 'every-zone');
+  assert.equal(summarizeZones([row('A', 60, 'failed'), row('U', 0, 'passed'), row('N', null, 'not applicable')]), 'ahead-of-utc');
+  assert.equal(summarizeZones([...AHEAD, { ...row('C', 120, 'not checked'), reason: 'used all 60 runs' }]), 'listed');
+  assert.equal(summarizeZones([row('A', 60, 'passed'), row('U', 0, 'passed')]), 'listed');
+});
+
+test('ownScenario: the same category and, for clock changes, the same kind of change', () => {
+  const nyFallBack = scenarioIn('America/New_York', 'change-at', (all) => all.at(-1));
+  assert.equal(changeKindOf(nyFallBack.key), 'overlap');
+  assert.equal(ownScenario('America/New_York', nyFallBack, 2026).instant, nyFallBack.instant);
+  assert.equal(ownScenario('Europe/London', nyFallBack, 2026).instant, Date.UTC(2026, 9, 25, 1));
+  assert.equal(ownScenario('Australia/Sydney', nyFallBack, 2026).instant, Date.UTC(2026, 3, 4, 16));
+  assert.equal(ownScenario('Asia/Tokyo', nyFallBack, 2026), null);
+  const nySpring = scenarioIn('America/New_York', 'change-at', (all) => all[0]);
+  assert.equal(changeKindOf(nySpring.key), 'gap');
+  assert.equal(ownScenario('Europe/London', nySpring, 2026).instant, Date.UTC(2026, 2, 29, 1));
+  assert.equal(changeKindOf('early'), null);
+  const tokyoEarly = ownScenario('Asia/Tokyo', scenarioIn('Asia/Shanghai', 'early'), 2026);
+  assert.deepEqual([tokyoEarly.zone, tokyoEarly.id, tokyoEarly.instant], ['Asia/Tokyo', 'Asia/Tokyo@early', Date.UTC(2026, 5, 14, 15, 30)]);
+});
+
+function zoneScripted(failsInZone, { outcome } = {}) {
+  const calls = [];
+  const run = async (dir, adapter, scenario, options) => {
+    calls.push({ zone: scenario.zone, instant: scenario.instant, ...options });
+    const special = outcome?.(scenario.zone);
+    if (special === 'error') return { scenario, status: 'error', tests: [], error: 'boom', durationMs: 10 };
+    const status = special ?? (failsInZone(scenario.zone, scenario.instant) ? 'failed' : 'passed');
+    return { scenario, status: 'ok', tests: [{ ...RESULT, status }], durationMs: 100 };
+  };
+  return { run, calls };
+}
+
+const DUBAI_EARLY = scenarioIn('Asia/Dubai', 'early');
+
+test('findZones: adds the starting zone when it isn’t a default, and runs every zone once, in order', async () => {
+  const { run, calls } = zoneScripted((zone) => zone === 'Asia/Dubai');
+  const found = await findZones({ scenario: DUBAI_EARLY, result: RESULT, rerunMs: 300 }, { dir: '/p', adapter: nodeTestAdapter, year: 2026, run });
+  const names = [...DEFAULT_ZONES, 'Asia/Dubai'].sort();
+  assert.deepEqual(found.zones.map((z) => z.zone), names);
+  assert.deepEqual(calls.map((c) => c.zone), names);
+  assert.ok(calls.every((c) => c.only === RESULT && c.timeoutMs === 10_000));
+  assert.equal(found.zones.find((z) => z.zone === 'Asia/Dubai').status, 'failed');
+  assert.equal(found.summary, 'listed');
+});
+
+test('findZones: a run that errors or skips marks only that zone not checked', async () => {
+  const { run } = zoneScripted(() => true, { outcome: (zone) => (zone === 'Asia/Tokyo' ? 'error' : zone === 'Europe/London' ? 'skipped' : undefined) });
+  const found = await findZones({ scenario: DUBAI_EARLY, result: RESULT, rerunMs: 300 }, { dir: '/p', adapter: nodeTestAdapter, year: 2026, run });
+  const notChecked = found.zones.filter((z) => z.status === 'not checked');
+  assert.deepEqual(notChecked.map((z) => [z.zone, z.reason]), [
+    ['Asia/Tokyo', 'a run failed to produce a result: boom'],
+    ['Europe/London', 'a run reported the test as skipped'],
+  ]);
+  assert.equal(found.zones.filter((z) => z.status === 'failed').length, 16);
+  assert.deepEqual([found.summary, found.stopped], ['listed', undefined]);
+});
+
+test('findZones: shares the run budget with findWindow, and stops the rest when it runs out', async () => {
+  const { run, calls } = zoneScripted((zone, instant) => zone === 'Asia/Tokyo' && instant >= F - 2 * HOUR && instant < F + 4 * HOUR);
+  const start = { scenario: TOKYO_NOON, result: RESULT, rerunMs: 300 };
+  const runner = failureRunner(start, { dir: '/p', adapter: nodeTestAdapter, run, runsPerFailure: 30 });
+  const windowSearch = await findWindow(start, { dir: '/p', adapter: nodeTestAdapter, runner });
+  const zoneSearch = await findZones(start, { dir: '/p', adapter: nodeTestAdapter, year: 2026, runner });
+  assert.equal(windowSearch.runs + zoneSearch.runs, 30);
+  assert.equal(calls.length, 30);
+  assert.deepEqual(zoneSearch.stopped, { step: 'zones', reason: 'used all 30 runs' });
+  const checked = zoneSearch.zones.filter((z) => z.status === 'failed' || z.status === 'passed');
+  assert.equal(checked.length, zoneSearch.runs);
+  assert.ok(zoneSearch.zones.slice(checked.length).every((z) => z.status === 'not checked' && z.reason === 'used all 30 runs'));
+  assert.equal(zoneSearch.summary, 'listed');
+});
+
+test('summarizeZones: a zone not checked blocks any claim, even one the checked zones would support', () => {
+  const allChecked = [row('A', 60, 'failed'), row('B', 330, 'failed'), row('U', 0, 'passed')];
+  assert.equal(summarizeZones(allChecked), 'ahead-of-utc');
+  assert.equal(summarizeZones([...allChecked, { ...row('W', -300, 'not checked'), reason: 'used all 60 runs' }]), 'listed');
+  assert.equal(summarizeZones([row('A', 60, 'failed'), { ...row('B', 120, 'not checked'), reason: 'boom' }]), 'listed');
 });

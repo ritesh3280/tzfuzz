@@ -1,7 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import type { Adapter, TestResult } from './adapters/types.js';
 import { runScenario } from './runner.js';
-import type { Scenario } from './scenarios.js';
+import { DEFAULT_ZONES, instantsFor, type Scenario } from './scenarios.js';
+import { offsetMinutes } from './tz.js';
 import type { FailureInScenario } from './sweep.js';
 
 const MINUTE = 60_000;
@@ -27,7 +28,7 @@ export interface FailingWindow {
 }
 
 export interface Stopped {
-  step: 'window';
+  step: 'window' | 'zones';
   reason: string;
 }
 
@@ -43,10 +44,42 @@ export interface ShrinkBudget {
   now?: () => number;
 }
 
-export interface WindowOptions extends ShrinkBudget {
+export interface RunnerOptions extends ShrinkBudget {
   dir: string;
   adapter: Adapter;
   run?: typeof runScenario;
+}
+
+export interface FailureRunner {
+  failsIn(scenario: Scenario): Promise<boolean>;
+  readonly state: { runs: number; slowestRunMs: number };
+}
+
+export interface WindowOptions extends RunnerOptions {
+  runner?: FailureRunner;
+}
+
+export interface ZoneOptions extends WindowOptions {
+  year: number;
+}
+
+export type ZoneStatus = 'failed' | 'passed' | 'not applicable' | 'not checked';
+
+export interface ZoneResult {
+  zone: string;
+  status: ZoneStatus;
+  instant: number | null;
+  offsetMinutes: number | null;
+  reason?: string;
+}
+
+export type ZoneSummary = 'every-zone' | 'ahead-of-utc' | 'behind-utc' | 'not-utc' | 'listed';
+
+export interface ZoneSearch {
+  zones: ZoneResult[];
+  summary: ZoneSummary;
+  runs: number;
+  stopped?: Stopped;
 }
 
 export type FailingStart = Pick<FailureInScenario, 'scenario' | 'result' | 'rerunMs'>;
@@ -56,6 +89,7 @@ export function runTimeoutMs(rerunMs: number | undefined): number {
 }
 
 class OutOfRuns extends Error {}
+class NoResult extends Error {}
 
 function onMinuteGrid(instant: number): number {
   return Math.floor(instant / MINUTE) * MINUTE;
@@ -65,29 +99,31 @@ function scenarioAt(scenario: Scenario, instant: number): Scenario {
   return { ...scenario, instant, id: `${scenario.zone}@${new Date(instant).toISOString()}` };
 }
 
-function testRunner(start: FailingStart, options: WindowOptions) {
+export function failureRunner(start: FailingStart, options: RunnerOptions): FailureRunner {
   const { dir, adapter, run = runScenario, runsPerFailure = 60, timePerFailureMs = 5 * 60_000, now = () => performance.now() } = options;
   const deadline = now() + timePerFailureMs;
   const timeoutMs = runTimeoutMs(start.rerunMs);
   const state = { runs: 0, slowestRunMs: 0 };
-  const failsAt = async (instant: number): Promise<boolean> => {
+  const failsIn = async (scenario: Scenario): Promise<boolean> => {
     if (state.runs >= runsPerFailure) throw new OutOfRuns(`used all ${runsPerFailure} runs`);
     if (now() >= deadline) throw new OutOfRuns(`used all ${timePerFailureMs} ms`);
     state.runs++;
-    const result = await run(dir, adapter, scenarioAt(start.scenario, instant), { timeoutMs, only: start.result });
+    const result = await run(dir, adapter, scenario, { timeoutMs, only: start.result });
     state.slowestRunMs = Math.max(state.slowestRunMs, result.durationMs);
     const status: TestResult['status'] | undefined = result.tests[0]?.status;
-    if (result.status === 'error') throw new OutOfRuns(`a run failed to produce a result: ${result.error}`);
+    if (result.status === 'error') throw new NoResult(`a run failed to produce a result: ${result.error}`);
     if (status === 'failed') return true;
     if (status === 'passed') return false;
-    throw new OutOfRuns(`a run reported the test as ${status}`);
+    throw new NoResult(`a run reported the test as ${status}`);
   };
-  return { failsAt, state };
+  return { failsIn, state };
 }
 
 export async function findWindow(start: FailingStart, options: WindowOptions): Promise<WindowSearch> {
   const failing = start.scenario.instant;
-  const { failsAt, state } = testRunner(start, options);
+  const runner = options.runner ?? failureRunner(start, options);
+  const runsBefore = runner.state.runs;
+  const failsAt = (instant: number) => runner.failsIn(scenarioAt(start.scenario, instant));
   const found: { passingBefore: number | null; passingAfter: number | null; firstFailing: number | null; firstPassingAfter: number | null } = {
     passingBefore: null,
     passingAfter: null,
@@ -134,7 +170,7 @@ export async function findWindow(start: FailingStart, options: WindowOptions): P
     if (found.passingBefore !== null) found.firstFailing = (await flipBetween(failing, found.passingBefore)).fails;
     if (found.passingAfter !== null) found.firstPassingAfter = (await flipBetween(failing, found.passingAfter)).passes;
   } catch (error) {
-    if (!(error instanceof OutOfRuns)) throw error;
+    if (!(error instanceof OutOfRuns || error instanceof NoResult)) throw error;
     stopped = { step: 'window', reason: error.message };
   }
 
@@ -147,7 +183,58 @@ export async function findWindow(start: FailingStart, options: WindowOptions): P
     firstPassingInstantAfter: found.firstPassingAfter,
     underAMinute:
       found.firstFailing !== null && found.firstPassingAfter !== null && found.firstPassingAfter - found.firstFailing <= MINUTE,
-    edgePrecision: state.slowestRunMs > SLOWEST_RUN_FOR_EXACT_EDGES ? 'coarse' : 'minute',
+    edgePrecision: runner.state.slowestRunMs > SLOWEST_RUN_FOR_EXACT_EDGES ? 'coarse' : 'minute',
   };
-  return { window, runs: state.runs, ...(stopped ? { stopped } : {}) };
+  return { window, runs: runner.state.runs - runsBefore, ...(stopped ? { stopped } : {}) };
+}
+
+export function changeKindOf(key: string): 'gap' | 'overlap' | null {
+  if (key.startsWith('gap-')) return 'gap';
+  if (key.startsWith('overlap-')) return 'overlap';
+  return null;
+}
+
+export function ownScenario(zone: string, like: Scenario, year: number): Scenario | null {
+  const kind = changeKindOf(like.key);
+  const own = instantsFor(zone, year).find((candidate) => candidate.category === like.category && changeKindOf(candidate.key) === kind);
+  return own ? { ...own, zone, id: `${zone}@${own.key}` } : null;
+}
+
+export function summarizeZones(zones: readonly ZoneResult[]): ZoneSummary {
+  const applicable = zones.filter((zone) => zone.status !== 'not applicable');
+  if (applicable.some((zone) => zone.status === 'not checked')) return 'listed';
+  if (!applicable.some((zone) => zone.status === 'failed')) return 'listed';
+  if (applicable.every((zone) => zone.status === 'failed')) return 'every-zone';
+  const failsExactlyWhere = (offsetRule: (offset: number) => boolean) =>
+    applicable.every((zone) => (zone.status === 'failed') === offsetRule(zone.offsetMinutes as number));
+  if (failsExactlyWhere((offset) => offset > 0)) return 'ahead-of-utc';
+  if (failsExactlyWhere((offset) => offset < 0)) return 'behind-utc';
+  if (failsExactlyWhere((offset) => offset !== 0)) return 'not-utc';
+  return 'listed';
+}
+
+export async function findZones(start: FailingStart, options: ZoneOptions): Promise<ZoneSearch> {
+  const runner = options.runner ?? failureRunner(start, options);
+  const runsBefore = runner.state.runs;
+  const zoneNames = [...new Set([...DEFAULT_ZONES, start.scenario.zone])].sort();
+  const zones: ZoneResult[] = [];
+  let stopped: Stopped | undefined;
+  for (const zone of zoneNames) {
+    const scenario = ownScenario(zone, start.scenario, options.year);
+    if (!scenario) {
+      zones.push({ zone, status: 'not applicable', instant: null, offsetMinutes: null });
+      continue;
+    }
+    const tested = { zone, instant: scenario.instant, offsetMinutes: offsetMinutes(scenario.instant, zone) };
+    try {
+      zones.push({ ...tested, status: (await runner.failsIn(scenario)) ? 'failed' : 'passed' });
+    } catch (error) {
+      if (error instanceof NoResult) zones.push({ ...tested, status: 'not checked', reason: error.message });
+      else if (error instanceof OutOfRuns) {
+        stopped ??= { step: 'zones', reason: error.message };
+        zones.push({ ...tested, status: 'not checked', reason: error.message });
+      } else throw error;
+    }
+  }
+  return { zones, summary: summarizeZones(zones), runs: runner.state.runs - runsBefore, ...(stopped ? { stopped } : {}) };
 }
