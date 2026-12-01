@@ -20,15 +20,25 @@
   "scripts": {
     "build": "tsc",
     "pretest": "npm run build",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test \"test/*.test.js\"",
+    "prepublishOnly": "npm run build"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ritesh3280/tzfuzz.git"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "keywords": [
+    "timezone",
+    "dst",
+    "testing",
+    "vitest",
+    "node-test",
+    "fuzzing",
+    "date",
+    "cli"
+  ],
+  "author": "Ritesh Thipparthi",
+  "license": "MIT",
   "bugs": {
     "url": "https://github.com/ritesh3280/tzfuzz/issues"
   },

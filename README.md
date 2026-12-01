@@ -136,4 +136,4 @@ jobs:
 
 ## License
 
-ISC
+MIT
