@@ -1,5 +1,8 @@
+import { realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import type { Adapter, TestResult } from './adapters/types.js';
 import { REGISTER_URL, runScenario } from './runner.js';
 import { DEFAULT_ZONES, instantsFor, type Scenario } from './scenarios.js';
@@ -259,6 +262,15 @@ export function localIso(instant: number, zone: string): string {
   return `${date}T${time}${sign}${twoDigits(Math.floor(Math.abs(offset) / 60))}:${twoDigits(Math.abs(offset) % 60)}`;
 }
 
+export function registerSpecifier(dir: string): string {
+  try {
+    const installed = createRequire(path.join(dir, 'package.json')).resolve('tzfuzz/register');
+    return realpathSync(installed) === realpathSync(fileURLToPath(REGISTER_URL)) ? 'tzfuzz/register' : REGISTER_URL;
+  } catch {
+    return REGISTER_URL;
+  }
+}
+
 export function reproCommand(dir: string, adapter: Adapter, start: FailingStart, instant: number): string {
   const { args, env } = adapter.command({ dir, only: start.result });
   const variables: Record<string, string> = {
@@ -267,7 +279,7 @@ export function reproCommand(dir: string, adapter: Adapter, start: FailingStart,
     TZ: start.scenario.zone,
     TZFUZZ_NOW: localIso(instant, start.scenario.zone),
     ...(start.scenario.tick ? {} : { TZFUZZ_TICK: '0' }),
-    NODE_OPTIONS: [`--import ${REGISTER_URL}`, env.NODE_OPTIONS].filter(Boolean).join(' '),
+    NODE_OPTIONS: [`--import ${registerSpecifier(dir)}`, env.NODE_OPTIONS].filter(Boolean).join(' '),
   };
   const words = args.map((arg) => (path.isAbsolute(arg) ? path.relative(dir, arg) : arg));
   const assignments = Object.entries(variables).map(([name, value]) => `${name}=${shellQuote(value)}`);
