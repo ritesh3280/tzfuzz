@@ -1,0 +1,8 @@
+{
+  "name": "lab-scheduler",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "TZ=UTC vitest run"
+  }
+}
