@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -242,12 +242,13 @@ export interface RunOptions {
  * during the run becomes status 'error', so a crash can never look like a pass or a fail.
  */
 export async function runScenario(
-  dir: string,
+  givenDir: string,
   adapter: Adapter,
   scenario: RunTarget,
   { timeoutMs = 10 * 60_000, only }: RunOptions = {},
 ): Promise<RunResult> {
   const started = performance.now();
+  const dir = await realpath(givenDir);
   const tmp = await mkdtemp(path.join(tmpdir(), 'tzfuzz-'));
   try {
     const resultsFile = path.join(tmp, 'results.json');

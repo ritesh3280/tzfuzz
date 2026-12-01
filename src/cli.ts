@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { ADAPTERS, detectAdapter } from './adapters/index.js';
@@ -40,9 +40,8 @@ function parseOptions(argv: string[]): CliOptions | 'help' {
   });
   if (values.help) return 'help';
   if (positionals.length > 1) throw new UsageError(`expected one project folder, got ${positionals.length}: ${positionals.join(' ')}`);
-  const given = path.resolve(positionals[0] ?? '.');
-  if (!statSync(given, { throwIfNoEntry: false })?.isDirectory()) throw new UsageError(`not a folder: ${given}`);
-  const dir = realpathSync(given);
+  const dir = path.resolve(positionals[0] ?? '.');
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new UsageError(`not a folder: ${dir}`);
   if (!PRESETS.includes(values.preset as Preset)) throw new UsageError(`--preset must be quick, standard or deep, got ${values.preset}`);
   if (values.runner !== undefined && !(values.runner in RUNNERS)) throw new UsageError(`--runner must be node or vitest, got ${values.runner}`);
   if (!/^[1-9]\d*$/.test(values.concurrency)) throw new UsageError(`--concurrency must be a whole number of at least 1, got ${values.concurrency}`);

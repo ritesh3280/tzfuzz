@@ -271,7 +271,8 @@ export function registerSpecifier(dir: string): string {
   }
 }
 
-export function reproCommand(dir: string, adapter: Adapter, start: FailingStart, instant: number): string {
+export function reproCommand(givenDir: string, adapter: Adapter, start: FailingStart, instant: number): string {
+  const dir = realpathSync(givenDir);
   const { args, env } = adapter.command({ dir, only: start.result });
   const variables: Record<string, string> = {
     ...env,

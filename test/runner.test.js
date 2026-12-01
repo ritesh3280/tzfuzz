@@ -372,3 +372,23 @@ test('controlInstant: halfway between local noon and UTC noon on June 15, in the
   }
   assert.throws(() => controlInstant(dir, adapterWith({}), 2026.5), RangeError);
 });
+
+test('runScenario: a project reached through a symlink gets the same ids and zone overrides as through its real path', async () => {
+  const { mkdtempSync, symlinkSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { vitestAdapter } = await import('../dist/adapters/vitest.js');
+  const links = mkdtempSync(path.join(tmpdir(), 'tzfuzz-symlink-'));
+  try {
+    for (const [name, adapter] of [['node-basic', nodeTestAdapter], ['vitest-basic', vitestAdapter], ['node-zone-pin', nodeTestAdapter]]) {
+      const link = path.join(links, name);
+      symlinkSync(fixture(name), link);
+      const [direct, linked] = await Promise.all([runScenario(fixture(name), adapter, TOKYO_EARLY), runScenario(link, adapter, TOKYO_EARLY)]);
+      assert.equal(linked.status, 'ok', `${name}: ${linked.error}`);
+      assert.deepEqual(linked.tests.map((t) => [t.id, t.status]), direct.tests.map((t) => [t.id, t.status]), name);
+      assert.ok(linked.tests.every((t) => t.file.startsWith('test/')), name);
+      assert.deepEqual(linked.zoneOverride, direct.zoneOverride, name);
+    }
+  } finally {
+    rmSync(links, { recursive: true, force: true });
+  }
+});

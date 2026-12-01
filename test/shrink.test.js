@@ -533,3 +533,23 @@ test('findZones: a clock-change failure that happens to fail only behind UTC is 
   assert.ok(found.zones.some((z) => z.status === 'passed' && z.offsetMinutes >= 0));
   assert.equal(found.summary, 'listed');
 });
+
+test('reproCommand: a project reached through a symlink gets a repro that still runs, from the real folder', async () => {
+  const { mkdtempSync, symlinkSync, realpathSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const links = mkdtempSync(path.join(tmpdir(), 'tzfuzz-symlink-'));
+  try {
+    const link = path.join(links, 'vitest-basic');
+    symlinkSync(VITEST_DIR, link);
+    const shanghai = scenarioIn('Asia/Shanghai', 'early');
+    const run = await runScenario(link, vitestAdapter, shanghai);
+    const result = run.tests.find((t) => t.title === 'today in UTC is today locally');
+    const repro = reproCommand(link, vitestAdapter, { scenario: shanghai, result, rerunMs: 300 }, shanghai.instant);
+    assert.ok(repro.startsWith(`cd ${shellQuote(realpathSync(VITEST_DIR))} && `), repro);
+    const outcome = sh(repro);
+    assert.match(outcome.stdout + outcome.stderr, /2026-06-15/);
+    assert.notEqual(outcome.status, 0);
+  } finally {
+    rmSync(links, { recursive: true, force: true });
+  }
+});
