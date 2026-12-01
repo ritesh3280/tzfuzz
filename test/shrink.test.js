@@ -515,3 +515,21 @@ test('shrink: failures run in parallel, never more than the concurrency at once'
   assert.equal(state.maxInFlight, 2);
   assert.deepEqual(progress, [1, 2, 3, 4]);
 });
+
+test('summarizeZones: zones tested on different dates (clock changes) never get an offset-based summary', () => {
+  assert.equal(summarizeZones(AHEAD, true), 'listed');
+  assert.equal(summarizeZones([row('A', 60, 'passed'), row('U', 0, 'passed'), row('W', -300, 'failed')], true), 'listed');
+  assert.equal(summarizeZones([row('A', 60, 'failed'), row('B', 120, 'failed'), row('N', null, 'not applicable')], true), 'every-zone');
+  assert.equal(summarizeZones(AHEAD), 'ahead-of-utc');
+});
+
+test('findZones: a clock-change failure that happens to fail only behind UTC is listed, not "behind-utc"', async () => {
+  const nyFallBack = scenarioIn('America/New_York', 'change-at', (all) => all.at(-1));
+  const novemberUtc = (zone, instant) => new Date(instant).getUTCMonth() === 10;
+  const { run } = zoneScripted(novemberUtc);
+  const found = await findZones({ scenario: nyFallBack, result: RESULT, rerunMs: 300 }, { dir: '/p', adapter: nodeTestAdapter, year: 2026, run });
+  const failing = found.zones.filter((z) => z.status === 'failed');
+  assert.ok(failing.length > 0 && failing.every((z) => z.offsetMinutes < 0), JSON.stringify(failing.map((z) => z.zone)));
+  assert.ok(found.zones.some((z) => z.status === 'passed' && z.offsetMinutes >= 0));
+  assert.equal(found.summary, 'listed');
+});

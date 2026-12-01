@@ -201,11 +201,12 @@ export function ownScenario(zone: string, like: Scenario, year: number): Scenari
   return own ? { ...own, zone, id: `${zone}@${own.key}` } : null;
 }
 
-export function summarizeZones(zones: readonly ZoneResult[]): ZoneSummary {
+export function summarizeZones(zones: readonly ZoneResult[], testedOnDifferentDates = false): ZoneSummary {
   const applicable = zones.filter((zone) => zone.status !== 'not applicable');
   if (applicable.some((zone) => zone.status === 'not checked')) return 'listed';
   if (!applicable.some((zone) => zone.status === 'failed')) return 'listed';
   if (applicable.every((zone) => zone.status === 'failed')) return 'every-zone';
+  if (testedOnDifferentDates) return 'listed';
   const failsExactlyWhere = (offsetRule: (offset: number) => boolean) =>
     applicable.every((zone) => (zone.status === 'failed') === offsetRule(zone.offsetMinutes as number));
   if (failsExactlyWhere((offset) => offset > 0)) return 'ahead-of-utc';
@@ -237,7 +238,7 @@ export async function findZones(start: FailingStart, options: ZoneOptions): Prom
       } else throw error;
     }
   }
-  return { zones, summary: summarizeZones(zones), runs: runner.state.runs - runsBefore, ...(stopped ? { stopped } : {}) };
+  return { zones, summary: summarizeZones(zones, changeKindOf(start.scenario.key) !== null), runs: runner.state.runs - runsBefore, ...(stopped ? { stopped } : {}) };
 }
 
 const SHELL_SAFE = /^[A-Za-z0-9_\-+=.,:/@%]+$/;
