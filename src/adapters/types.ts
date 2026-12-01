@@ -48,7 +48,7 @@ export interface Adapter {
    * Throws if the project's test script can't be run this way: that's a setup problem, not a test
    * result. With `only`, narrows the run to that result as far as the runner allows.
    */
-  command(options: { dir: string; resultsFile: string; only?: TestResult }): CommandSpec;
+  command(options: { dir: string; resultsFile?: string; only?: TestResult }): CommandSpec;
   /** Throws if the results file is missing or unreadable. */
   parse(resultsFile: string, dir: string): RawResult[];
 }

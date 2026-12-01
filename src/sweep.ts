@@ -79,7 +79,7 @@ export interface SweepResult {
 }
 
 /** Runs `work` on every item, `concurrency` at a time, and returns results in the items' order. */
-async function pool<T, R>(items: readonly T[], concurrency: number, work: (item: T, index: number) => Promise<R>): Promise<R[]> {
+export async function pool<T, R>(items: readonly T[], concurrency: number, work: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let next = 0;
   const worker = async () => {

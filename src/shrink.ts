@@ -1,9 +1,10 @@
+import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type { Adapter, TestResult } from './adapters/types.js';
-import { runScenario } from './runner.js';
+import { REGISTER_URL, runScenario } from './runner.js';
 import { DEFAULT_ZONES, instantsFor, type Scenario } from './scenarios.js';
-import { offsetMinutes } from './tz.js';
-import type { FailureInScenario } from './sweep.js';
+import { pool, type Failure, type FailureInScenario } from './sweep.js';
+import { offsetMinutes, wallTime } from './tz.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -237,4 +238,94 @@ export async function findZones(start: FailingStart, options: ZoneOptions): Prom
     }
   }
   return { zones, summary: summarizeZones(zones), runs: runner.state.runs - runsBefore, ...(stopped ? { stopped } : {}) };
+}
+
+const SHELL_SAFE = /^[A-Za-z0-9_\-+=.,:/@%]+$/;
+
+export function shellQuote(word: string): string {
+  return SHELL_SAFE.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+}
+
+const twoDigits = (value: number) => String(value).padStart(2, '0');
+
+export function localIso(instant: number, zone: string): string {
+  const wall = wallTime(instant, zone);
+  const offset = offsetMinutes(instant, zone);
+  const sign = offset < 0 ? '-' : '+';
+  const millis = wall.ms === 0 ? '' : `.${String(wall.ms).padStart(3, '0')}`;
+  const date = `${String(wall.year).padStart(4, '0')}-${twoDigits(wall.month)}-${twoDigits(wall.day)}`;
+  const time = `${twoDigits(wall.hour)}:${twoDigits(wall.minute)}:${twoDigits(wall.second)}${millis}`;
+  return `${date}T${time}${sign}${twoDigits(Math.floor(Math.abs(offset) / 60))}:${twoDigits(Math.abs(offset) % 60)}`;
+}
+
+export function reproCommand(dir: string, adapter: Adapter, start: FailingStart, instant: number): string {
+  const { args, env } = adapter.command({ dir, only: start.result });
+  const variables: Record<string, string> = {
+    ...env,
+    CI: '1',
+    TZ: start.scenario.zone,
+    TZFUZZ_NOW: localIso(instant, start.scenario.zone),
+    ...(start.scenario.tick ? {} : { TZFUZZ_TICK: '0' }),
+    NODE_OPTIONS: [`--import ${REGISTER_URL}`, env.NODE_OPTIONS].filter(Boolean).join(' '),
+  };
+  const words = args.map((arg) => (path.isAbsolute(arg) ? path.relative(dir, arg) : arg));
+  const assignments = Object.entries(variables).map(([name, value]) => `${name}=${shellQuote(value)}`);
+  return ['cd', shellQuote(dir), '&&', ...assignments, 'node', ...words.map(shellQuote)].join(' ');
+}
+
+export type ShrunkFailure =
+  | {
+      outcome: 'shrunk';
+      test: TestResult;
+      start: Scenario;
+      window: FailingWindow;
+      zones?: ZoneSearch;
+      zonesSkipped?: string;
+      repro: string;
+      runs: number;
+      stopped?: Stopped;
+    }
+  | { outcome: 'not shrunk'; test: TestResult; reason: string };
+
+export interface ShrinkProgress {
+  done: number;
+  total: number;
+  test: TestResult;
+}
+
+export interface ShrinkOptions extends RunnerOptions {
+  year: number;
+  concurrency?: number;
+  maxFailures?: number;
+  onProgress?: (progress: ShrinkProgress) => void;
+}
+
+async function shrinkOne(failure: Failure, options: ShrinkOptions): Promise<ShrunkFailure> {
+  const start = failure.scenariosInOrder.find((scenario) => scenario.confirmation === 'confirmed');
+  if (!start) return { outcome: 'not shrunk', test: failure.test, reason: 'never reproduced alone' };
+  const runner = failureRunner(start, options);
+  const windowSearch = await findWindow(start, { ...options, runner });
+  const zoneSearch = start.zoneOverridden ? undefined : await findZones(start, { ...options, runner });
+  const stopped = windowSearch.stopped ?? zoneSearch?.stopped;
+  return {
+    outcome: 'shrunk',
+    test: failure.test,
+    start: start.scenario,
+    window: windowSearch.window,
+    ...(zoneSearch ? { zones: zoneSearch } : { zonesSkipped: 'the project sets TZ itself' }),
+    repro: reproCommand(options.dir, options.adapter, start, windowSearch.window.firstFailingInstant ?? start.scenario.instant),
+    runs: runner.state.runs,
+    ...(stopped ? { stopped } : {}),
+  };
+}
+
+export async function shrink(failures: readonly Failure[], options: ShrinkOptions): Promise<ShrunkFailure[]> {
+  const { concurrency = 2, maxFailures = 10, onProgress } = options;
+  let done = 0;
+  return pool(failures, concurrency, async (failure, index) => {
+    const shrunk: ShrunkFailure =
+      index < maxFailures ? await shrinkOne(failure, options) : { outcome: 'not shrunk', test: failure.test, reason: 'over the limit' };
+    onProgress?.({ done: ++done, total: failures.length, test: failure.test });
+    return shrunk;
+  });
 }

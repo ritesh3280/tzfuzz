@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks';
 import { finishResults, type Adapter, type TestResult } from './adapters/types.js';
 import type { Scenario } from './scenarios.js';
 
-const REGISTER_URL = new URL('./clock/register.js', import.meta.url).href;
+export const REGISTER_URL = new URL('./clock/register.js', import.meta.url).href;
 // A register some parent tzfuzz run put in NODE_OPTIONS, in either --import form.
 const INHERITED_REGISTER = /(^|\s)--import[=\s]+\S*\/dist\/clock\/register\.js(?=\s|$)/g;
 const OUTPUT_TAIL = 64 * 1024;

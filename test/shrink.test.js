@@ -1,9 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { findWindow, findZones, failureRunner, ownScenario, summarizeZones, changeKindOf, runTimeoutMs } from '../dist/shrink.js';
-import { runScenario } from '../dist/runner.js';
+import { spawnSync } from 'node:child_process';
+import { readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { findWindow, findZones, failureRunner, ownScenario, summarizeZones, changeKindOf, runTimeoutMs, shrink, reproCommand, shellQuote, localIso } from '../dist/shrink.js';
+import { runScenario, REGISTER_URL } from '../dist/runner.js';
 import { nodeTestAdapter } from '../dist/adapters/node-test.js';
+import { vitestAdapter } from '../dist/adapters/vitest.js';
 import { buildScenarios, DEFAULT_ZONES } from '../dist/scenarios.js';
 
 const SHRINK_DIR = fileURLToPath(new URL('./fixtures/node-shrink', import.meta.url));
@@ -344,4 +348,170 @@ test('summarizeZones: a zone not checked blocks any claim, even one the checked 
   assert.equal(summarizeZones(allChecked), 'ahead-of-utc');
   assert.equal(summarizeZones([...allChecked, { ...row('W', -300, 'not checked'), reason: 'used all 60 runs' }]), 'listed');
   assert.equal(summarizeZones([row('A', 60, 'failed'), { ...row('B', 120, 'not checked'), reason: 'boom' }]), 'listed');
+});
+
+const VITEST_DIR = fileURLToPath(new URL('./fixtures/vitest-basic', import.meta.url));
+const sh = (command) => spawnSync('sh', ['-c', command], { encoding: 'utf8', timeout: 120_000, env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+const asConfirmed = (start) => ({ test: start.result, failsAtRealTime: false, scenariosInOrder: [{ ...start, confirmation: 'confirmed', zoneOverridden: false }] });
+
+function filesUnder(dir) {
+  return readdirSync(dir, { recursive: true }).map((name) => [name, statSync(path.join(dir, name)).mtimeMs]).sort();
+}
+
+test('shellQuote: what sh reads back is exactly the original word', () => {
+  for (const word of ['plain', '', 'it’s', "it's", '$HOME', '`date`', 'a b', '^labs holidays(?: | > )today$', 'line\nbreak', "''"]) {
+    assert.equal(sh(`printf '%s' ${shellQuote(word)}`).stdout, word, JSON.stringify(word));
+  }
+  assert.equal(shellQuote('Asia/Shanghai'), 'Asia/Shanghai');
+});
+
+test('localIso: local time with its offset, milliseconds only when present, read back to the same instant', () => {
+  for (const [instant, zone, text] of [
+    [Date.UTC(2026, 5, 14, 16), 'Asia/Shanghai', '2026-06-15T00:00:00+08:00'],
+    [Date.UTC(2026, 10, 1, 5, 59, 59, 999), 'America/New_York', '2026-11-01T01:59:59.999-04:00'],
+    [Date.UTC(2026, 5, 15, 12), 'UTC', '2026-06-15T12:00:00+00:00'],
+    [Date.UTC(2026, 5, 14, 11, 15), 'Pacific/Chatham', '2026-06-15T00:00:00+12:45'],
+    [Date.UTC(2026, 5, 15, 2, 30), 'America/St_Johns', '2026-06-15T00:00:00-02:30'],
+  ]) {
+    assert.equal(localIso(instant, zone), text);
+    assert.equal(Date.parse(text), instant);
+  }
+});
+
+const fakeAdapter = (env = {}) => ({
+  name: 'fake', detect: () => true, parse: () => [],
+  command: ({ only, resultsFile }) => ({ args: [`${SHRINK_DIR}/node_modules/runner.mjs`, ...(resultsFile ? ['--results', resultsFile] : []), '-t', only.title], env }),
+});
+
+test('reproCommand: cd, CI=1, the zone, the instant, the register and the script’s own variables', () => {
+  const start = { scenario: TOKYO_NOON, result: { ...RESULT, title: "it's 9 o'clock" }, rerunMs: 300 };
+  const repro = reproCommand(SHRINK_DIR, fakeAdapter({ FOO: 'a b', TZ: 'UTC', NODE_OPTIONS: '--max-old-space-size=100' }), start, F);
+  assert.equal(
+    repro,
+    `cd ${shellQuote(SHRINK_DIR)} && FOO='a b' TZ=Asia/Tokyo NODE_OPTIONS='--import ${REGISTER_URL} --max-old-space-size=100' CI=1 TZFUZZ_NOW=2026-06-15T21:00:00+09:00 node node_modules/runner.mjs -t 'it'\\''s 9 o'\\''clock'`,
+  );
+  const frozen = reproCommand(SHRINK_DIR, fakeAdapter(), { ...start, scenario: { ...TOKYO_NOON, tick: false } }, F);
+  assert.match(frozen, / TZFUZZ_TICK=0 /);
+  assert.doesNotMatch(repro, /TZFUZZ_TICK/);
+});
+
+test('reproCommand: no results-collection flags for node:test or Vitest, and Vitest keeps --pool=forks', async () => {
+  const shanghai = scenarioIn('Asia/Shanghai', 'early');
+  const nodeStart = await failingStart(shanghai, 'today in UTC is today locally');
+  const nodeRepro = reproCommand(SHRINK_DIR, nodeTestAdapter, nodeStart, shanghai.instant);
+  assert.doesNotMatch(nodeRepro, /--test-reporter/);
+  assert.match(nodeRepro, /--test-name-pattern=/);
+  const vitestRun = await runScenario(VITEST_DIR, vitestAdapter, shanghai);
+  const result = vitestRun.tests.find((t) => t.title === 'today in UTC is today locally');
+  const vitestRepro = reproCommand(VITEST_DIR, vitestAdapter, { scenario: shanghai, result, rerunMs: 300 }, shanghai.instant);
+  assert.doesNotMatch(vitestRepro, /--reporter|--outputFile/);
+  assert.match(vitestRepro, / --pool=forks /);
+  assert.match(vitestRepro, / node (\.\.\/)+node_modules\/vitest\/vitest\.mjs run /);
+});
+
+test('shrink: the Shanghai date check, end to end, and its repro fails in a real shell with the fake date, then passes in UTC', async () => {
+  const start = await failingStart(scenarioIn('Asia/Shanghai', 'early'), 'today in UTC is today locally');
+  const progress = [];
+  const [shrunk] = await shrink([asConfirmed(start)], { dir: SHRINK_DIR, adapter: nodeTestAdapter, year: 2026, onProgress: (p) => progress.push(p) });
+  assert.equal(shrunk.outcome, 'shrunk');
+  assert.deepEqual([local(shrunk.window.firstFailingInstant, 'Asia/Shanghai'), local(shrunk.window.firstPassingInstantAfter, 'Asia/Shanghai')], ['2026-06-15 00:00', '2026-06-15 08:00']);
+  assert.equal(shrunk.zones.summary, 'ahead-of-utc');
+  assert.equal(shrunk.stopped, undefined);
+  assert.equal(shrunk.zones.runs, 17);
+  assert.ok(shrunk.runs > 17 && shrunk.runs <= 60, String(shrunk.runs));
+  assert.match(shrunk.repro, / TZFUZZ_NOW=2026-06-15T00:00:00\+08:00 /);
+  assert.deepEqual(progress.map((p) => [p.done, p.total, p.test.title]), [[1, 1, 'today in UTC is today locally']]);
+  const failing = sh(shrunk.repro);
+  assert.notEqual(failing.status, 0, failing.stdout + failing.stderr);
+  assert.match(failing.stdout + failing.stderr, /2026-06-15/);
+  const inUtc = sh(shrunk.repro.replace(' TZ=Asia/Shanghai ', ' TZ=UTC '));
+  assert.equal(inUtc.status, 0, inUtc.stdout + inUtc.stderr);
+});
+
+test('reproCommand: a Vitest repro fails in a real shell with the fake date, passes in UTC, and writes nothing into the project', async () => {
+  const shanghai = scenarioIn('Asia/Shanghai', 'early');
+  const run = await runScenario(VITEST_DIR, vitestAdapter, shanghai);
+  const before = filesUnder(VITEST_DIR);
+  for (const title of ['today in UTC is today locally', 'has no stored snapshot']) {
+    const result = run.tests.find((t) => t.title === title);
+    const repro = reproCommand(VITEST_DIR, vitestAdapter, { scenario: shanghai, result, rerunMs: 300 }, shanghai.instant);
+    const outcome = sh(repro);
+    assert.notEqual(outcome.status, 0, `${title}: ${outcome.stdout}${outcome.stderr}`);
+    if (title === 'today in UTC is today locally') {
+      assert.match(outcome.stdout + outcome.stderr, /2026-06-15/);
+      const inUtc = sh(repro.replace(' TZ=Asia/Shanghai ', ' TZ=UTC '));
+      assert.equal(inUtc.status, 0, inUtc.stdout + inUtc.stderr);
+    }
+  }
+  assert.deepEqual(filesUnder(VITEST_DIR), before);
+});
+
+const fakeFailure = (title, entries) => {
+  const result = { ...RESULT, id: `t.js > ${title}`, name: title, title };
+  return { test: result, failsAtRealTime: false, scenariosInOrder: entries.map(([scenario, confirmation, extra = {}]) => ({ scenario, result, confirmation, rerunMs: 300, zoneOverridden: false, ...extra })) };
+};
+
+function shrinkScripted(failsAt, { delayMs = 0 } = {}) {
+  const calls = [];
+  let inFlight = 0;
+  const state = { maxInFlight: 0 };
+  const run = async (dir, adapter, scenario, options) => {
+    inFlight++;
+    state.maxInFlight = Math.max(state.maxInFlight, inFlight);
+    calls.push({ zone: scenario.zone, instant: scenario.instant, title: options.only.title });
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    inFlight--;
+    return { scenario, status: 'ok', tests: [{ ...options.only, status: failsAt(options.only.title, scenario.zone, scenario.instant) ? 'failed' : 'passed' }], durationMs: 100 };
+  };
+  return { run, calls, state };
+}
+
+const TOKYO_WINDOW = (title, zone, t) => zone === 'Asia/Tokyo' && t >= F - 2 * HOUR && t < F + 4 * HOUR;
+const LATER = { ...TOKYO_NOON, instant: F + HOUR, id: 'Asia/Tokyo@later' };
+
+test('shrink: starts from the first confirmed scenario, and leaves the rest unshrunk with a reason', async () => {
+  const { run, calls } = shrinkScripted(TOKYO_WINDOW);
+  const failures = [
+    fakeFailure('a', [[TOKYO_NOON, "didn't reproduce alone"], [LATER, 'confirmed']]),
+    fakeFailure('b', [[TOKYO_NOON, "didn't reproduce alone"], [LATER, 'unconfirmed'], [TOKYO_NOON, 'not re-checked']]),
+    fakeFailure('c', [[TOKYO_NOON, 'confirmed']]),
+    fakeFailure('d', [[TOKYO_NOON, 'confirmed']]),
+  ];
+  const results = await shrink(failures, { dir: SHRINK_DIR, adapter: fakeAdapter(), year: 2026, run, maxFailures: 3 });
+  assert.deepEqual(results.map((r) => [r.test.title, r.outcome, r.reason ?? null]), [
+    ['a', 'shrunk', null], ['b', 'not shrunk', 'never reproduced alone'], ['c', 'shrunk', null], ['d', 'not shrunk', 'over the limit'],
+  ]);
+  assert.equal(results[0].start, LATER);
+  assert.ok(calls.every((c) => c.title === 'a' || c.title === 'c'));
+  assert.equal(calls.filter((c) => c.title === 'a').length, results[0].runs);
+});
+
+test('shrink: the repro uses the window’s first failing minute, or the start when there is none', async () => {
+  const { run } = shrinkScripted((title, zone, t) => (title === 'always' ? true : TOKYO_WINDOW(title, zone, t)));
+  const [windowed, always] = await shrink([fakeFailure('windowed', [[TOKYO_NOON, 'confirmed']]), fakeFailure('always', [[TOKYO_NOON, 'confirmed']])], { dir: SHRINK_DIR, adapter: fakeAdapter(), year: 2026, run });
+  assert.match(windowed.repro, new RegExp(` TZFUZZ_NOW=${localIso(F - 2 * HOUR, 'Asia/Tokyo').replace('+', '\\+')} `));
+  assert.equal(always.window.kind, 'zone-only');
+  assert.match(always.repro, new RegExp(` TZFUZZ_NOW=${localIso(F, 'Asia/Tokyo').replace('+', '\\+')} `));
+});
+
+test('shrink: a zone-overridden failure gets no zone set, and the budget is shared by both steps', async () => {
+  const { run, calls } = shrinkScripted(TOKYO_WINDOW);
+  const [overridden, budgeted] = await shrink([
+    fakeFailure('overridden', [[TOKYO_NOON, 'confirmed', { zoneOverridden: true }]]),
+    fakeFailure('budgeted', [[TOKYO_NOON, 'confirmed']]),
+  ], { dir: SHRINK_DIR, adapter: fakeAdapter(), year: 2026, run, runsPerFailure: 30 });
+  assert.deepEqual([overridden.zones, overridden.zonesSkipped], [undefined, 'the project sets TZ itself']);
+  assert.ok(calls.filter((c) => c.title === 'overridden').every((c) => c.zone === 'Asia/Tokyo'));
+  assert.equal(overridden.runs, calls.filter((c) => c.title === 'overridden').length);
+  assert.equal(budgeted.runs, 30);
+  assert.deepEqual(budgeted.stopped, { step: 'zones', reason: 'used all 30 runs' });
+});
+
+test('shrink: failures run in parallel, never more than the concurrency at once', async () => {
+  const { run, state } = shrinkScripted(() => true, { delayMs: 2 });
+  const failures = ['a', 'b', 'c', 'd'].map((title) => fakeFailure(title, [[TOKYO_NOON, 'confirmed']]));
+  const progress = [];
+  await shrink(failures, { dir: SHRINK_DIR, adapter: fakeAdapter(), year: 2026, run, concurrency: 2, runsPerFailure: 5, onProgress: (p) => progress.push(p.done) });
+  assert.equal(state.maxInFlight, 2);
+  assert.deepEqual(progress, [1, 2, 3, 4]);
 });

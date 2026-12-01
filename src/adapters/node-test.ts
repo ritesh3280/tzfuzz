@@ -41,15 +41,14 @@ const isNode = (command: string) => /(^|[\\/])node(\.exe)?$/.test(command);
  * a re-run of one test (`only`) is narrowed by name but not by file: every file still loads.
  * A hook or file result has no name to filter on, so the whole suite runs.
  */
-export function nodeTestCommand(script: string, resultsFile: string, only?: Pick<TestResult, 'kind' | 'suites' | 'title'>): CommandSpec {
+export function nodeTestCommand(script: string, resultsFile: string | undefined, only?: Pick<TestResult, 'kind' | 'suites' | 'title'>): CommandSpec {
   const { env, command, args } = parseScript(script);
   if (!isNode(command) || !args.includes('--test')) {
     throw new Error(`tzfuzz: the test script isn't "node … --test …": ${JSON.stringify(script)}`);
   }
   return {
     args: [
-      `--test-reporter=${REPORTER_URL}`,
-      `--test-reporter-destination=${resultsFile}`,
+      ...(resultsFile === undefined ? [] : [`--test-reporter=${REPORTER_URL}`, `--test-reporter-destination=${resultsFile}`]),
       ...(only?.kind === 'test' ? [`--test-name-pattern=${namePattern(only)}`] : []),
       ...withoutRemovedFlags(args, only ? [NAME_FILTER] : []),
     ],

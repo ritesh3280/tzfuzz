@@ -101,7 +101,7 @@ function withoutRemovedFlags(args: string[], extra: [string, boolean][] = []): s
  */
 export function vitestCommand(
   script: string,
-  resultsFile: string,
+  resultsFile: string | undefined,
   vitest: Pick<VitestInstall, 'bin' | 'major'>,
   only?: Pick<TestResult, 'kind' | 'suites' | 'title' | 'file'>,
 ): CommandSpec {
@@ -119,8 +119,7 @@ export function vitestCommand(
       vitest.bin,
       'run',
       ...withoutRemovedFlags(rest, only ? NAME_FILTERS : []),
-      '--reporter=json',
-      `--outputFile=${resultsFile}`,
+      ...(resultsFile === undefined ? [] : ['--reporter=json', `--outputFile=${resultsFile}`]),
       // Forks, so the clock is installed: the vmThreads and vmForks pools have their own Date.
       '--pool=forks',
       '--coverage.enabled=false',
