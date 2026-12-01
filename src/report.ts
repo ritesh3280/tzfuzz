@@ -172,7 +172,12 @@ function failureSection(failure: Failure, shrunk: ShrunkFailure | undefined): st
   if (failure.test.message) parts.push('', fence(failure.test.message));
   if (shrunk?.outcome === 'shrunk') {
     if (shrunk.zones) parts.push('', zoneTable(shrunk.zones.zones));
-    parts.push('', 'Reproduce (this exact instant was run and failed):', '', fence(shrunk.repro, 'sh'));
+    parts.push(
+      '',
+      'Reproduce (this exact instant was run and failed). Look for this test’s own result in the output: other broken tests or hooks in the suite can make the command exit non-zero on their own.',
+      '',
+      fence(shrunk.repro, 'sh'),
+    );
   }
   return parts.join('\n');
 }

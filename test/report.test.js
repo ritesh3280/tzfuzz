@@ -187,3 +187,8 @@ test('reportMarkdown: a | inside a zone reason doesn’t break the table', () =>
   assert.equal(row, '| Asia/Tokyo | UTC+09:00 | not checked (a run failed to produce a result: a \\| b) |');
   assert.equal(row.replaceAll('\\|', '').split('|').length, 5);
 });
+
+test('reportMarkdown: the repro says to read this test’s own result, not the exit code', () => {
+  const markdown = reportMarkdown(INPUT);
+  assert.ok(markdown.includes('Look for this test’s own result in the output: other broken tests or hooks in the suite can make the command exit non-zero on their own.\n\n```sh\n'));
+});
