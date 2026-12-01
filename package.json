@@ -3,6 +3,17 @@
   "version": "0.1.0",
   "description": "Find timezone and DST bugs by re-running your tests in generated zone and time scenarios",
   "type": "module",
+  "bin": {
+    "tzfuzz": "dist/cli.js"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./register": "./dist/clock/register.js",
+    "./clock": "./dist/clock/index.js"
+  },
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=22.12"
   },
