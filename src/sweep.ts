@@ -8,7 +8,8 @@ export type ExclusionReason =
   | 'failed' // failed in both baseline runs, and with tzfuzz on an ordinary day too: already broken
   | 'flaky' // passed in one baseline run and failed (or was missing) in the other
   | 'skipped' // skipped in a baseline run
-  | "fails under tzfuzz's clock"; // passes normally, fails with tzfuzz's clock at midday on an ordinary day in the user's zone
+  | "fails under tzfuzz's clock" // passes normally, fails with tzfuzz's clock at midday on an ordinary day in the user's zone
+  | 'fails with a frozen clock, so left out of frozen scenarios';
 
 export interface Exclusion {
   test: TestResult;
@@ -117,15 +118,16 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
   // keeps the result the same whenever tzfuzz runs.
   const controlTarget: ClockOnly = { clockOnly: true, instant: controlAt(dir, adapter, year), tick: true };
   const counts = { baseline: 0, control: 0 };
-  const totals = { baseline: 2, control: 1 };
-  const setupRun = async (target: RunTarget): Promise<RunResult> => {
-    const result = await run(dir, adapter, target);
+  const hasFrozenScenarios = scenarios.some((scenario) => !scenario.tick);
+  const totals = { baseline: 2, control: hasFrozenScenarios ? 2 : 1 };
+  const setupRun = async (target: RunTarget, runOptions?: { timeoutMs: number }): Promise<RunResult> => {
+    const result = await run(dir, adapter, target, runOptions);
     runs++;
     const phase = target === null ? 'baseline' : 'control';
     onProgress?.({ phase, done: ++counts[phase], total: totals[phase], scenario: target, newFailures: 0, error: result.error });
     return result;
   };
-  const [first, second, control] = await pool([null, null, controlTarget], concurrency, setupRun);
+  const [first, second, control] = await pool([null, null, controlTarget], concurrency, (target) => setupRun(target));
   for (const result of [first, second]) {
     if (result.status === 'error') throw new Error(`tzfuzz: the project's tests didn't run normally (without tzfuzz): ${result.error}`);
   }
@@ -166,7 +168,7 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
   const failsAtRealTime: TestResult[] = [];
   let secondControl: RunResult | undefined;
   if (atRealTime.length > 0) {
-    totals.control = 2;
+    totals.control++;
     secondControl = await setupRun(controlTarget);
     const again = secondControl.status === 'ok' ? statusIn(secondControl) : new Map();
     for (const test of atRealTime) {
@@ -190,6 +192,17 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
   // Each scenario gets enough time for a slow suite, but a hang (say, polling code under a frozen
   // clock) costs about a minute, not the runner's 10-minute default.
   const scenarioTimeoutMs = Math.max(MIN_SCENARIO_TIMEOUT, 5 * Math.max(first.durationMs, second.durationMs));
+  const isCompared = (test: TestResult) => (test.kind === 'test' ? comparable.has(test.id) : !failedSomewhere.has(test.id));
+
+  const needsTickingClock = new Set<string>();
+  if (hasFrozenScenarios) {
+    const frozen = await setupRun({ ...controlTarget, tick: false }, { timeoutMs: scenarioTimeoutMs });
+    for (const test of frozen.tests) {
+      if (test.status !== 'failed' || !isCompared(test)) continue;
+      needsTickingClock.add(test.id);
+      excluded.push({ test, reason: 'fails with a frozen clock, so left out of frozen scenarios' });
+    }
+  }
   let finished = 0;
   const newFailures: Omit<FailureInScenario, 'confirmation'>[][] = [];
   const unmatched: SweepResult['unmatched'] = [];
@@ -198,9 +211,8 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
   function classify(result: RunResult, scenario: Scenario): Omit<FailureInScenario, 'confirmation'>[] {
     const found: Omit<FailureInScenario, 'confirmation'>[] = [];
     for (const test of result.tests) {
-      if (test.status !== 'failed') continue;
-      const isNew = test.kind === 'test' ? comparable.has(test.id) : !failedSomewhere.has(test.id);
-      if (isNew) {
+      if (test.status !== 'failed' || (!scenario.tick && needsTickingClock.has(test.id))) continue;
+      if (isCompared(test)) {
         found.push({ scenario, result: test, zoneOverridden: zoneOverridden(result, test) });
       } else if (test.kind === 'test' && !known.has(test.id)) unmatched.push({ scenario, test });
     }

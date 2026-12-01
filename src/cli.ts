@@ -64,7 +64,7 @@ function chooseAdapter(options: CliOptions): Adapter {
   return ADAPTERS.find((candidate) => candidate.name === RUNNERS[options.runner as string]) as Adapter;
 }
 
-const targetLabel = (target: RunTarget) => (target === null ? 'baseline' : 'clockOnly' in target ? 'clock control' : `${target.zone} ${target.key}`);
+const targetLabel = (target: RunTarget) => (target === null ? 'baseline' : 'clockOnly' in target ? (target.tick ? 'clock control' : 'frozen clock control') : `${target.zone} ${target.key}`);
 
 function progressLine(write: (text: string) => void, inTerminal: boolean) {
   let shown = '';

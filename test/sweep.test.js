@@ -363,3 +363,49 @@ test('sweep: each confirmation keeps how long its re-run took, and unchecked sce
   const result = await sweep('/p', nodeTestAdapter, FIVE, { ...SCRIPTED, run });
   assert.deepEqual(result.failuresByTestId[0].scenariosInOrder.map((s) => s.rerunMs ?? null), [234, 234, 234, null, null]);
 });
+
+test('sweep: a test that needs a ticking clock is left out of frozen scenarios only, and other tests still fail there', async () => {
+  const dir = fileURLToPath(new URL('./fixtures/node-frozen', import.meta.url));
+  const scenarios = buildScenarios({ zones: ['Australia/Sydney', 'UTC'], categories: ['change-1ms-before', 'noon'], year: 2026 });
+  const frozen = scenarios.filter((s) => !s.tick);
+  assert.ok(frozen.length > 0 && frozen.length < scenarios.length);
+  const sydneyDate = (instant) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(instant);
+  const expectedDateFailures = scenarios
+    .filter((s) => s.zone === 'Australia/Sydney' && sydneyDate(s.instant) !== new Date(s.instant).toISOString().slice(0, 10))
+    .map((s) => s.id);
+  assert.ok(frozen.every((s) => expectedDateFailures.includes(s.id)));
+
+  const originalTZ = process.env.TZ;
+  process.env.TZ = 'UTC';
+  try {
+    const progress = [];
+    const result = await sweep(dir, nodeTestAdapter, scenarios, { year: 2026, onProgress: (p) => progress.push(p) });
+    const summarized = summary(result);
+    assert.deepEqual(summarized.excluded, [['fails with a frozen clock, so left out of frozen scenarios', 'test/frozen.test.js > the clock moves while waiting', null]]);
+    assert.equal(result.baseline.comparable, 2);
+    assert.deepEqual(result.failuresByTestId.map((f) => f.test.id), ['test/frozen.test.js > the local date is the UTC date']);
+    assert.deepEqual(result.failuresByTestId[0].scenariosInOrder.map((s) => s.scenario.id), expectedDateFailures);
+    assert.deepEqual(summarized.errors, []);
+    assert.deepEqual(progress.filter((p) => p.phase === 'control').map((p) => [p.done, p.total, p.scenario.tick]), [[1, 2, true], [2, 2, false]]);
+  } finally {
+    if (originalTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTZ;
+  }
+});
+
+test('sweep: a test already excluded is not excluded again for failing with a frozen clock', async () => {
+  const withFrozen = buildScenarios({ zones: ['Australia/Sydney'], categories: ['change-1ms-before', 'noon'], year: 2026 });
+  const noon = withFrozen.find((s) => s.tick);
+  const { run, calls } = scripted((key, target) => {
+    const frozenControl = key === 'control' && !target.tick;
+    if (key === 'baseline') return runResult(target, [passing('ok'), passing('broken', { status: 'failed' }), passing('waits')]);
+    return runResult(target, [passing('ok'), passing('broken', { status: 'failed' }), passing('waits', { status: frozenControl || key !== 'control' ? 'failed' : 'passed' })]);
+  });
+  const result = await sweep('/p', nodeTestAdapter, withFrozen, { ...SCRIPTED, run });
+  assert.deepEqual(summary(result).excluded.map(([reason, id]) => [reason, id]), [
+    ['failed', 't.js > broken'],
+    ['fails with a frozen clock, so left out of frozen scenarios', 't.js > waits'],
+  ]);
+  assert.deepEqual(summary(result).failures.map(([id, scenario]) => [id, scenario]), [['t.js > waits', noon.id]]);
+  assert.equal(calls.filter((c) => c.key === 'control').length, 2);
+});
