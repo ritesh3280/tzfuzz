@@ -3,10 +3,13 @@ import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import { finishResults, type Adapter, type TestResult } from './adapters/types.js';
 import type { Scenario } from './scenarios.js';
 
 export const REGISTER_URL = new URL('./clock/register.js', import.meta.url).href;
+export const PYTHON_CLOCK_DIR = fileURLToPath(new URL('../python/clock', import.meta.url));
+const INHERITED_PYTHON_CLOCK = /[\\/]python[\\/]clock[\\/]?$/;
 // A register some parent tzfuzz run put in NODE_OPTIONS, in either --import form.
 const INHERITED_REGISTER = /(^|\s)--import[=\s]+\S*\/dist\/clock\/register\.js(?=\s|$)/g;
 const OUTPUT_TAIL = 64 * 1024;
@@ -68,11 +71,15 @@ export function scenarioEnv(
   // Stops watch modes and makes CI-aware tools behave the same way on every run.
   env.CI = '1';
   const nodeOptions = (env.NODE_OPTIONS ?? '').replace(INHERITED_REGISTER, ' ').replace(/\s+/g, ' ').trim();
+  const pythonPath = env.PYTHONPATH === undefined ? [] : env.PYTHONPATH.split(path.delimiter).filter((entry) => !INHERITED_PYTHON_CLOCK.test(entry));
   if (scenario === null) {
     if (nodeOptions) env.NODE_OPTIONS = nodeOptions;
     else delete env.NODE_OPTIONS;
+    if (pythonPath.length > 0) env.PYTHONPATH = pythonPath.join(path.delimiter);
+    else delete env.PYTHONPATH;
     return env;
   }
+  env.PYTHONPATH = [PYTHON_CLOCK_DIR, ...pythonPath].join(path.delimiter);
   env.TZFUZZ_NOW = String(scenario.instant);
   env.TZFUZZ_TICK = scenario.tick ? '1' : '0';
   if (!('clockOnly' in scenario)) env.TZ = scenario.zone;
@@ -115,13 +122,13 @@ function killTree(child: ChildProcess): void {
   }
 }
 
-function run(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Exit> {
+function run(program: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Exit> {
   return new Promise((resolve) => {
     let output = '';
     let timedOut = false;
     // detached: its own process group. windowsHide: on Windows, detached would otherwise open a
     // console window for every run.
-    const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true });
+    const child = spawn(program, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true });
     active.add(child);
     const keep = (chunk: string) => {
       output = (output + chunk).slice(-OUTPUT_TAIL);
@@ -255,7 +262,7 @@ export async function runScenario(
     const zoneReport = path.join(tmp, 'zone-report.jsonl');
     const command = adapter.command({ dir, resultsFile, only });
     const env = scenarioEnv(scenario, process.env, command.env, zoneReport);
-    const { exitCode, timedOut, output } = await run(command.args, dir, env, timeoutMs);
+    const { exitCode, timedOut, output } = await run(command.program ?? process.execPath, command.args, dir, env, timeoutMs);
     const reports = await readZoneReports(zoneReport);
     const done = { scenario, exitCode, output, durationMs: Math.round(performance.now() - started) };
     const failed = (error: string): RunResult => ({

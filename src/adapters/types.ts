@@ -32,8 +32,9 @@ export interface TestResult extends RawResult {
   id: string;
 }
 
-/** How to start a run: arguments for process.execPath, and variables from the test script. */
+/** How to start a run: a program (this Node when unset), its arguments, and variables from the test script. */
 export interface CommandSpec {
+  program?: string;
   args: string[];
   /** For example `{ TZ: 'UTC' }` from a script like `TZ=UTC node --test`. */
   env: Record<string, string>;

@@ -4,3 +4,4 @@ node_modules
 dist
 .tzfuzz
 /samples
+__pycache__/
