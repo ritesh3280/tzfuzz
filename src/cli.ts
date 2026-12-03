@@ -8,7 +8,7 @@ import { reportJson, reportMarkdown, terminalSummary, type ReportInput, type Rep
 import type { RunTarget } from './runner.js';
 import { buildScenarios, type Preset } from './scenarios.js';
 import { shrink, type ShrinkProgress } from './shrink.js';
-import { sweep, type SweepProgress } from './sweep.js';
+import { confirmedGroups, isConfirmed, sweep, type SweepProgress } from './sweep.js';
 
 const USAGE = 'usage: tzfuzz [dir] [--preset quick|standard|deep] [--zones a,b] [--runner node|vitest] [--concurrency n] [--year y] [--no-shrink]';
 const PRESETS: readonly Preset[] = ['quick', 'standard', 'deep'];
@@ -118,7 +118,7 @@ async function run(argv: string[]): Promise<number> {
     return 2;
   }
   const shrunk = options.shrink
-    ? await shrink(sweepResult.failuresByTestId, {
+    ? await shrink(confirmedGroups(sweepResult.failuresByTestId).map(([first]) => first), {
         dir: options.dir,
         adapter,
         year: options.year,
@@ -144,7 +144,7 @@ async function run(argv: string[]): Promise<number> {
   writeFileSync(files[0], reportMarkdown(input));
   writeFileSync(files[1], reportJson(input));
   process.stdout.write(`${terminalSummary(input)}\n`);
-  const confirmed = sweepResult.failuresByTestId.some((failure) => failure.scenariosInOrder.some((scenario) => scenario.confirmation === 'confirmed'));
+  const confirmed = sweepResult.failuresByTestId.some(isConfirmed);
   return confirmed || sweepResult.zoneCrashes ? 1 : 0;
 }
 

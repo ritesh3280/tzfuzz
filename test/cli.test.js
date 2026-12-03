@@ -141,6 +141,25 @@ test('cli: a zone where every run crashes is reported and exits 1, though no tes
   assert.match(json.sweep.zoneCrashes[0].error, /killed by SIGKILL/);
 });
 
+test('cli: twelve tests failing in the same scenarios are one group, shrunk once, with none left over the limit', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tzfuzz-cli-group-'));
+  mkdirSync(path.join(dir, 'test'));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test "test/*.test.js"' } }));
+  const names = Array.from({ length: 12 }, (_, i) => `t${String(i + 1).padStart(2, '0')}`);
+  const body = names.map((name) => `test('${name}', () => {\n  const now = new Date();\n  const pad = (n) => String(n).padStart(2, '0');\n  assert.equal(now.toISOString().slice(0, 10), \`\${now.getFullYear()}-\${pad(now.getMonth() + 1)}-\${pad(now.getDate())}\`);\n});`).join('\n');
+  writeFileSync(path.join(dir, 'test/same.test.js'), `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n${body}\n`);
+  const result = cli([dir, '--zones', 'Asia/Tokyo,UTC', '--preset', 'quick', '--year', '2026']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /: 12 new failures in 1 group\n {2}✖ 12 tests fail in the same scenarios\n {4}fails 2026-06-15 00:00–09:00 local in Asia\/Tokyo/);
+  assert.match(result.stdout, /\n {4}- test\/same\.test\.js > t05\n {4}- and 7 more\n/);
+  assert.doesNotMatch(result.stdout, /over the limit/);
+  const json = JSON.parse(readFileSync(path.join(dir, '.tzfuzz/report.json'), 'utf8'));
+  assert.deepEqual(json.shrunk.map((entry) => [entry.test.id, entry.outcome]), [['test/same.test.js > t01', 'shrunk']]);
+  assert.equal(json.groups.length, 1);
+  assert.equal(json.groups[0].tests.length, 12);
+  assert.match(json.groups[0].tests[11].message, /Expected values to be strictly equal/);
+});
+
 test('cli: Ctrl-C stops tzfuzz with exit 130 and leaves no test process running', async () => {
   const dir = copyOf('node-hang');
   const pidFile = path.join(dir, 'hang.pid');

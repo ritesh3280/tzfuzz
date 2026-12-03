@@ -168,6 +168,55 @@ test('terminalSummary: counts, one line per confirmed failure, and the other gro
   assert.doesNotMatch(unshrunk, /Reports:/);
 });
 
+const tokyoEarly = scenarioIn('Asia/Tokyo', 'early');
+const failureIn = (name, scenarios) => ({
+  test: { ...RESULT, id: `t.js > ${name}`, name, title: name, message: `message ${name}` },
+  failsAtRealTime: false,
+  scenariosInOrder: scenarios.map((scenario) => ({ scenario, result: RESULT, confirmation: 'confirmed', rerunMs: 100, zoneOverridden: false })),
+});
+const GROUPED = {
+  ...INPUT,
+  sweep: {
+    ...INPUT.sweep,
+    failuresByTestId: [
+      ...['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'].map((name) => failureIn(name, [shanghaiEarly, kolkataEarly])),
+      failureIn('b', [shanghaiEarly]),
+      failureIn('c', [shanghaiEarly, kolkataEarly, tokyoEarly]),
+      failureIn('d', [kolkataEarly, tokyoEarly]),
+    ],
+  },
+  shrunk: [],
+};
+
+test('failures with exactly the same failing scenarios are one group, in the terminal summary, report.md and report.json', () => {
+  assert.deepEqual(terminalSummary(GROUPED).split('\n').slice(0, 15), [
+    'tzfuzz: 7 tests compared across 24 scenarios in 12.3 s: 10 new failures in 4 groups',
+    '  ✖ 7 tests fail in the same scenarios',
+    '    fails in 2 scenarios: Asia/Shanghai@early, Asia/Kolkata@early',
+    '    - t.js > a1',
+    '    - t.js > a2',
+    '    - t.js > a3',
+    '    - t.js > a4',
+    '    - t.js > a5',
+    '    - and 2 more',
+    '  ✖ t.js > b',
+    '    fails in 1 scenario: Asia/Shanghai@early',
+    '  ✖ t.js > c',
+    '    fails in 3 scenarios: Asia/Shanghai@early, Asia/Kolkata@early, Asia/Tokyo@early',
+    '  ✖ t.js > d',
+    '    fails in 2 scenarios: Asia/Kolkata@early, Asia/Tokyo@early',
+  ]);
+  const markdown = reportMarkdown(GROUPED);
+  assert.ok(markdown.includes('10 new failures in 4 groups.\n'));
+  assert.ok(markdown.includes('\n### 7 tests fail in the same scenarios\n\nfails in 2 scenarios: Asia/Shanghai@early, Asia/Kolkata@early\n'));
+  assert.ok(markdown.includes('\n#### t.js > a3\n\nScenarios: Asia/Shanghai@early: confirmed, Asia/Kolkata@early: confirmed\n\n```\nmessage a3\n```\n'));
+  assert.ok(markdown.includes('\n### t.js > b\n'));
+  const { groups } = JSON.parse(reportJson(GROUPED));
+  assert.deepEqual(groups.map((group) => group.tests.length), [7, 1, 1, 1]);
+  assert.deepEqual(groups[0].tests[2], { id: 't.js > a3', message: 'message a3' });
+  assert.equal(groups[0].shrunk, null);
+});
+
 test('a zone crash is a line in the terminal summary, a section in report.md and a field in report.json', () => {
   const crashed = { ...INPUT, sweep: { ...INPUT.sweep, zoneCrashes: [{ zone: 'Pacific/Pago_Pago', runs: 7, error: 'timed out after 60000 ms' }] } };
   assert.ok(terminalSummary(crashed).includes('\n  ✖ every run in Pacific/Pago_Pago crashed or timed out (7 of 7); the baseline passes\n'));

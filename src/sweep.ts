@@ -36,6 +36,17 @@ export interface Failure {
 
 export const CONFIRMATIONS_PER_TEST = 3;
 
+export const isConfirmed = (failure: Failure) => failure.scenariosInOrder.some((scenario) => scenario.confirmation === 'confirmed');
+
+export function confirmedGroups(failures: readonly Failure[]): Failure[][] {
+  const groups = new Map<string, Failure[]>();
+  for (const failure of failures.filter(isConfirmed)) {
+    const key = JSON.stringify(failure.scenariosInOrder.map((entry) => entry.scenario.id).sort());
+    groups.set(key, [...(groups.get(key) ?? []), failure]);
+  }
+  return [...groups.values()];
+}
+
 export interface SweepProgress {
   phase: 'baseline' | 'control' | 'scenario' | 'confirm';
   /** Finished runs in this phase, and how many it has so far. */
