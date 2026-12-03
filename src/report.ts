@@ -81,9 +81,14 @@ function describeWindow(shrunk: Extract<ShrunkFailure, { outcome: 'shrunk' }>): 
   return 'the failing time window’s edges weren’t found';
 }
 
+const MAX_ZONE_NAMES = 6;
+const MAX_ZONES_PASSING_FOR_EXCEPT = 3;
 const MAX_TESTS_LISTED = 5;
 
-const zoneList = (zones: ZoneResult[]) => zones.map((zone) => zone.zone).join(', ');
+function zoneList(zones: ZoneResult[]): string {
+  const names = zones.slice(0, MAX_ZONE_NAMES).map((zone) => zone.zone).join(', ');
+  return zones.length > MAX_ZONE_NAMES ? `${names} and ${zones.length - MAX_ZONE_NAMES} more` : names;
+}
 
 function describeZones(shrunk: Extract<ShrunkFailure, { outcome: 'shrunk' }>): string | null {
   if (shrunk.zonesSkipped) return 'the project sets TZ itself, so times are in UTC and other zones weren’t tried';
@@ -105,6 +110,10 @@ function describeZones(shrunk: Extract<ShrunkFailure, { outcome: 'shrunk' }>): s
     case 'listed': {
       const checked = applicable.length - notChecked.length;
       const unchecked = notChecked.length ? ` (${notChecked.length} not checked)` : '';
+      const passing = applicable.filter((zone) => zone.status === 'passed');
+      if (failing.length > MAX_ZONE_NAMES && notChecked.length === 0 && passing.length > 0 && passing.length <= MAX_ZONES_PASSING_FOR_EXCEPT) {
+        return `fails in every zone except ${zoneList(passing)} ${counted}`;
+      }
       return `fails in ${failing.length} of ${checked} zones${unchecked}${failing.length ? `: ${zoneList(failing)}` : ''}`;
     }
   }

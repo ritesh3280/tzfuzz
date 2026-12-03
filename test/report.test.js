@@ -71,13 +71,27 @@ test('describeFailure: a zone-only failure in several zones names them and drops
   assert.equal(zones.length, 17);
   assert.equal(
     describeFailure(shrunkWith({ kind: 'zone-only', zones: { zones, summary: 'listed', runs: 17 } })),
-    `fails at every time checked; fails in 7 of 17 zones: ${failing.join(', ')}`,
+    'fails at every time checked; fails in 7 of 17 zones: Asia/Shanghai, Asia/Tokyo, Asia/Kolkata, Asia/Dubai, Australia/Sydney, Pacific/Auckland and 1 more',
   );
   const one = [zoneRow('Asia/Kolkata', 330, 'failed'), zoneRow('UTC', 0, 'passed')];
   assert.equal(
     describeFailure(shrunkWith({ zone: 'Asia/Kolkata', kind: 'zone-only', zones: { zones: one, summary: 'listed', runs: 2 } })),
     'fails at every time checked in Asia/Kolkata (zone-only); fails in 1 of 2 zones: Asia/Kolkata',
   );
+});
+
+test('describeFailure: nearly every zone failing names the zones that pass, and long zone lists are capped at six names', () => {
+  const window = { start: Date.UTC(2026, 5, 14, 16), end: Date.UTC(2026, 5, 15, 0) };
+  const zoneClause = (failing, passing) => {
+    const zones = [...failing.map((zone) => zoneRow(zone, 0, 'failed')), ...passing.map((zone) => zoneRow(zone, 0, 'passed'))];
+    return describeFailure(shrunkWith({ ...window, zones: { zones, summary: 'listed', runs: zones.length } })).split('; ')[1];
+  };
+  const names = (count, prefix = 'f') => Array.from({ length: count }, (_, i) => `${prefix}${i + 1}`);
+  assert.equal(zoneClause(names(16), ['America/New_York']), 'fails in every zone except America/New_York (16 of 17)');
+  assert.equal(zoneClause(names(7), names(3, 'p')), 'fails in every zone except p1, p2, p3 (7 of 10)');
+  assert.equal(zoneClause(names(6), ['p1']), 'fails in 6 of 7 zones: f1, f2, f3, f4, f5, f6');
+  assert.equal(zoneClause(names(7), names(4, 'p')), 'fails in 7 of 11 zones: f1, f2, f3, f4, f5, f6 and 1 more');
+  assert.equal(zoneClause(names(12), names(5, 'p')), 'fails in 12 of 17 zones: f1, f2, f3, f4, f5, f6 and 6 more');
 });
 
 test('describeFailure: zone summaries in words', () => {
