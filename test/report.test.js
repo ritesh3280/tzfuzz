@@ -64,6 +64,22 @@ test('describeFailure: each window shape', () => {
   assert.equal(describeFailure(shrunkWith({})), 'the failing time window’s edges weren’t found');
 });
 
+test('describeFailure: a zone-only failure in several zones names them and drops the single-zone wording', () => {
+  const failing = ['Asia/Shanghai', 'Asia/Tokyo', 'Asia/Kolkata', 'Asia/Dubai', 'Australia/Sydney', 'Pacific/Auckland', 'Pacific/Kiritimati'];
+  const passing = ['UTC', 'Europe/London', 'Europe/Berlin', 'Africa/Cairo', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Sao_Paulo', 'Pacific/Honolulu'];
+  const zones = [...failing.map((zone) => zoneRow(zone, 0, 'failed')), ...passing.map((zone) => zoneRow(zone, 0, 'passed'))];
+  assert.equal(zones.length, 17);
+  assert.equal(
+    describeFailure(shrunkWith({ kind: 'zone-only', zones: { zones, summary: 'listed', runs: 17 } })),
+    `fails at every time checked; fails in 7 of 17 zones: ${failing.join(', ')}`,
+  );
+  const one = [zoneRow('Asia/Kolkata', 330, 'failed'), zoneRow('UTC', 0, 'passed')];
+  assert.equal(
+    describeFailure(shrunkWith({ zone: 'Asia/Kolkata', kind: 'zone-only', zones: { zones: one, summary: 'listed', runs: 2 } })),
+    'fails at every time checked in Asia/Kolkata (zone-only); fails in 1 of 2 zones: Asia/Kolkata',
+  );
+});
+
 test('describeFailure: zone summaries in words', () => {
   const window = { start: Date.UTC(2026, 5, 14, 16), end: Date.UTC(2026, 5, 15, 0) };
   const withZones = (summary, zones, extra = {}) => describeFailure(shrunkWith({ ...window, ...extra, zones: { zones, summary, runs: zones.length } })).split('; ')[1];

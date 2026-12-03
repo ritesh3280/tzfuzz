@@ -65,7 +65,10 @@ function describeWindow(shrunk: Extract<ShrunkFailure, { outcome: 'shrunk' }>): 
   const alsoUtc = (text: string) => (zone === 'UTC' ? '' : ` (${text} UTC)`);
   const start = window.firstFailingInstant;
   const end = window.firstPassingInstantAfter;
-  if (window.kind === 'zone-only') return `fails at every time checked in ${window.zone} (zone-only)`;
+  if (window.kind === 'zone-only') {
+    const zonesFailing = shrunk.zones?.zones.filter((result) => result.status === 'failed').length ?? 0;
+    return zonesFailing > 1 ? 'fails at every time checked' : `fails at every time checked in ${window.zone} (zone-only)`;
+  }
   if (window.kind === 'unknown') return 'the failing time window wasn’t found';
   if (start !== null && end !== null && window.underAMinute) {
     return `fails for under a minute at ${at(start, zone)} ${where}${alsoUtc(at(start, 'UTC'))}`;
