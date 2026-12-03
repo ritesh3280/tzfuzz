@@ -75,6 +75,8 @@ export interface SweepResult {
   unmatched: { scenario: Scenario; test: TestResult }[];
   /** Scenario runs that produced no usable results. Never counted as passes or failures. */
   errors: { scenario: Scenario; error: string }[];
+  /** Zones with at least two scenarios where every run errored although the baseline and control ran. Absent when none. */
+  zoneCrashes?: { zone: string; runs: number; error: string }[];
   stats: { runs: number; confirmations: number; durationMs: number; scenarioTimeoutMs: number; controlInstant: number };
   environment: { node: string; tzdata: string | null };
 }
@@ -238,6 +240,11 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
   results.forEach((result, index) => {
     if (result.status === 'error') errors.push({ scenario: scenarios[index], error: result.error ?? 'unknown error' });
   });
+  const zoneCrashes = [...new Set(scenarios.map((scenario) => scenario.zone))].flatMap((zone) => {
+    const failed = errors.filter((entry) => entry.scenario.zone === zone);
+    const runs = scenarios.filter((scenario) => scenario.zone === zone).length;
+    return runs >= 2 && failed.length === runs ? [{ zone, runs, error: failed[0].error }] : [];
+  });
   if (errors.length === scenarios.length) {
     throw new Error(`tzfuzz: every scenario run failed to produce results, for example: ${errors[0].error}`);
   }
@@ -281,6 +288,7 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
     failuresByTestId,
     unmatched,
     errors,
+    ...(zoneCrashes.length ? { zoneCrashes } : {}),
     stats: { runs, confirmations: jobs.length, durationMs: Math.round(performance.now() - started), scenarioTimeoutMs, controlInstant: controlTarget.instant },
     environment: { node: process.version, tzdata: process.versions.tz ?? null },
   };

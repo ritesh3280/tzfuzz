@@ -124,6 +124,22 @@ test('cli: a run that fails launching Playwright says browser mode is not suppor
   assert.doesNotMatch(result.stderr, /pretest/);
 });
 
+test('cli: a zone where every run crashes is reported and exits 1, though no test failed', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tzfuzz-cli-zonecrash-'));
+  mkdirSync(path.join(dir, 'test'));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test --test-isolation=none "test/*.test.js"' } }));
+  writeFileSync(path.join(dir, 'test/loop.test.js'), "import { test } from 'node:test';\nif (process.env.TZ === 'Asia/Tokyo') process.kill(process.pid, 'SIGKILL');\ntest('fine', () => {});\n");
+  const result = cli([dir, '--zones', 'UTC,Asia/Tokyo', '--preset', 'quick', '--year', '2026']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /: 0 new failures\n/);
+  assert.match(result.stdout, /\n {2}✖ every run in Asia\/Tokyo crashed or timed out \((\d+) of \1\); the baseline passes\n/);
+  assert.doesNotMatch(result.stdout, /every run in UTC/);
+  const json = JSON.parse(readFileSync(path.join(dir, '.tzfuzz/report.json'), 'utf8'));
+  assert.equal(json.sweep.zoneCrashes.length, 1);
+  assert.equal(json.sweep.zoneCrashes[0].zone, 'Asia/Tokyo');
+  assert.match(json.sweep.zoneCrashes[0].error, /killed by SIGKILL/);
+});
+
 test('cli: Ctrl-C stops tzfuzz with exit 130 and leaves no test process running', async () => {
   const dir = copyOf('node-hang');
   const pidFile = path.join(dir, 'hang.pid');

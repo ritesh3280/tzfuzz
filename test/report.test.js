@@ -168,6 +168,15 @@ test('terminalSummary: counts, one line per confirmed failure, and the other gro
   assert.doesNotMatch(unshrunk, /Reports:/);
 });
 
+test('a zone crash is a line in the terminal summary, a section in report.md and a field in report.json', () => {
+  const crashed = { ...INPUT, sweep: { ...INPUT.sweep, zoneCrashes: [{ zone: 'Pacific/Pago_Pago', runs: 7, error: 'timed out after 60000 ms' }] } };
+  assert.ok(terminalSummary(crashed).includes('\n  ✖ every run in Pacific/Pago_Pago crashed or timed out (7 of 7); the baseline passes\n'));
+  assert.ok(reportMarkdown(crashed).includes('\n## Zones where every run crashed or timed out\n\nThe baseline and the clock control ran normally, so the project fails in these zones.\n\n- Pacific/Pago_Pago: 7 of 7 runs, for example: timed out after 60000 ms\n'));
+  assert.deepEqual(JSON.parse(reportJson(crashed)).sweep.zoneCrashes, [{ zone: 'Pacific/Pago_Pago', runs: 7, error: 'timed out after 60000 ms' }]);
+  assert.ok(!terminalSummary(INPUT).includes('every run in'));
+  assert.ok(!reportMarkdown(INPUT).includes('every run crashed'));
+});
+
 test('reportMarkdown: header, every section, the message fenced safely, the zone table and the repro', () => {
   const markdown = reportMarkdown(INPUT);
   assert.match(markdown, /^# tzfuzz report\n\ntzfuzz 0\.1\.0, Node v24\.4\.1, tzdata 2025b, node:test, preset quick, year 2026, run 2026-11-30T21:00:00\.000Z\n/);

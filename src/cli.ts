@@ -145,7 +145,7 @@ async function run(argv: string[]): Promise<number> {
   writeFileSync(files[1], reportJson(input));
   process.stdout.write(`${terminalSummary(input)}\n`);
   const confirmed = sweepResult.failuresByTestId.some((failure) => failure.scenariosInOrder.some((scenario) => scenario.confirmation === 'confirmed'));
-  return confirmed ? 1 : 0;
+  return confirmed || sweepResult.zoneCrashes ? 1 : 0;
 }
 
 process.on('SIGINT', () => {

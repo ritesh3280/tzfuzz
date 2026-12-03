@@ -149,6 +149,9 @@ export function terminalSummary(input: ReportInput): string {
   if (passedSomewhere.length) lines.push(`  fail in your setup but passed in some scenarios: ${plural(passedSomewhere.length, 'test')}`);
   if (sweep.baseline.excluded.length) lines.push(`  excluded: ${plural(sweep.baseline.excluded.length, 'test')} (see the report)`);
   if (sweep.unmatched.length) lines.push(`  unmatched: ${plural(sweep.unmatched.length, 'result')} whose test names changed under the fake clock`);
+  for (const crash of sweep.zoneCrashes ?? []) {
+    lines.push(`  ✖ every run in ${crash.zone} crashed or timed out (${crash.runs} of ${crash.runs}); the baseline passes`);
+  }
   if (sweep.errors.length) lines.push(`  errors: ${plural(sweep.errors.length, 'scenario')} produced no results`);
   if (input.writtenTo?.length) lines.push(`Reports: ${input.writtenTo.join(', ')}`);
   return lines.join('\n');
@@ -211,6 +214,10 @@ export function reportMarkdown(input: ReportInput): string {
   if (sweep.unmatched.length) {
     sections.push('', '## Unmatched', '', 'Failing results whose test names never appeared in the baseline, such as a name containing the date.', '');
     sections.push(sweep.unmatched.map((entry) => `- ${entry.test.id} in ${entry.scenario.id}`).join('\n'));
+  }
+  if (sweep.zoneCrashes) {
+    sections.push('', '## Zones where every run crashed or timed out', '', 'The baseline and the clock control ran normally, so the project fails in these zones.', '');
+    sections.push(sweep.zoneCrashes.map((crash) => `- ${crash.zone}: ${crash.runs} of ${crash.runs} runs, for example: ${crash.error}`).join('\n'));
   }
   if (sweep.errors.length) {
     sections.push('', '## Errors', '', sweep.errors.map((entry) => `- ${entry.scenario.id}: ${entry.error}`).join('\n'));
