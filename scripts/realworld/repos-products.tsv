@@ -1,0 +1,30 @@
+# repo	test script override (-)	setup command at the repo root (-)	subfolder to test (-)
+calcom/cal.com	-	-	-
+immich-app/immich	vitest run --config test/vitest.config.mjs	-	server
+immich-app/immich	vitest run	-	web
+actualbudget/actual	ENV=node vitest run	-	packages/loot-core
+actualbudget/actual	vitest run	-	packages/desktop-client
+lukevella/rallly	vitest run	-	apps/web
+lukevella/rallly	vitest run	-	packages/ui
+medplum/medplum	-	-	packages/react-scheduling
+documenso/documenso	-	-	packages/lib
+openstatusHQ/openstatus	-	-	apps/status-page
+openstatusHQ/openstatus	-	-	packages/api
+openstatusHQ/openstatus	-	-	apps/dashboard
+karakeep-app/karakeep	-	-	apps/workers
+karakeep-app/karakeep	vitest run	-	apps/web
+novuhq/novu	VITE_CLERK_PUBLISHABLE_KEY=pk_test_unit vitest run --dir src	-	apps/dashboard
+triggerdotdev/trigger.dev	vitest run --sequence.concurrent=false --no-file-parallelism	-	internal-packages/schedule-engine
+teableio/teable	-	-	packages/core
+chatwoot/chatwoot	TZ=UTC vitest run --no-cache	-	-
+directus/directus	-	-	app
+n8n-io/n8n	-	-	packages/workflow
+n8n-io/n8n	-	-	packages/core
+inngest/inngest-js	-	-	packages/inngest
+TryGhost/Ghost	vitest run	-	clients/admin
+go-vikunja/vikunja	vitest run --dir ./src	-	frontend
+misskey-dev/misskey	-	-	packages/frontend
+rajnandan1/kener	-	-	-
+umami-software/umami	-	-	-
+mastodon/mastodon	vitest run --project=legacy-tests	-	-
+louislam/uptime-kuma	TEST_BACKEND=1 node --import=tsx --import=./test/setup.ts --test test/backend-test/**/*.ts test/backend-test/**/*.js	-	-

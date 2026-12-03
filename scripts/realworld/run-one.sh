@@ -1,6 +1,6 @@
 #!/bin/bash
 set -u
-repo=$1 test=$2 pre=$3 concurrency=$4
+repo=$1 test=$2 pre=$3 concurrency=$4 dir=${5:--}
 out=/out
 step() { echo "$1" > "$out/step"; }
 peak() { cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo -; }
@@ -17,12 +17,13 @@ elif [ -f package-lock.json ]; then install="npm ci --no-audit --no-fund"
 else install="npm install --no-audit --no-fund"; fi
 bash -c "$install" > "$out/install.log" 2>&1 || exit 11
 
-if [ "$test" != - ]; then
-  node -e 'const f="package.json",p=JSON.parse(require("fs").readFileSync(f));p.scripts={...p.scripts,test:process.argv[1]};require("fs").writeFileSync(f,JSON.stringify(p,null,2))' "$test"
-fi
 if [ "$pre" != - ]; then
   step pre
   bash -c "$pre" > "$out/pre.log" 2>&1 || exit 12
+fi
+if [ "$dir" != - ]; then cd "$dir" || exit 13; fi
+if [ "$test" != - ]; then
+  node -e 'const f="package.json",p=JSON.parse(require("fs").readFileSync(f));p.scripts={...p.scripts,test:process.argv[1]};require("fs").writeFileSync(f,JSON.stringify(p,null,2))' "$test"
 fi
 node -p 'require("./package.json").scripts.test' > "$out/test-script"
 
