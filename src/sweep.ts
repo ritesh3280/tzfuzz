@@ -180,6 +180,10 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
       } else excluded.push({ test, reason: 'failed' });
     }
   }
+  if (comparable.size === 0) {
+    const example = excluded[0] ? `: ${excluded[0].test.id}, ${excluded[0].reason}` : '';
+    throw new Error(`tzfuzz: no tests could be compared, so nothing was checked (${excluded.length} excluded${example})`);
+  }
   const realTime = new Set(failsAtRealTime.map((t) => t.id));
 
   // Hook and file results don't appear in a passing run, so they count unless they failed somewhere.

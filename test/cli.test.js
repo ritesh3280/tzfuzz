@@ -92,6 +92,15 @@ test('cli: a baseline that can’t run exits 2 with the build-first hint', () =>
   assert.equal(existsSync(path.join(dir, '.tzfuzz')), false);
 });
 
+test('cli: a project whose only test file fails to load exits 2 instead of reporting 0 new failures', () => {
+  const dir = copyOf('node-load-error');
+  const result = cli([dir, '--zones', 'UTC', '--preset', 'quick', '--year', '2026']);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /no tests could be compared, so nothing was checked \(1 excluded: test\/throws\.test\.js > \(file\), failed\)/);
+  assert.equal(result.stdout, '');
+  assert.equal(existsSync(path.join(dir, '.tzfuzz')), false);
+});
+
 test('cli: Ctrl-C stops tzfuzz with exit 130 and leaves no test process running', async () => {
   const dir = copyOf('node-hang');
   const pidFile = path.join(dir, 'hang.pid');
