@@ -1,0 +1,3 @@
+chatwoot/chatwoot	TZ=UTC vitest run --no-cache	-	-
+mastodon/mastodon	vitest run --project=legacy-tests	-	-
+actualbudget/actual	vitest run	-	packages/desktop-client

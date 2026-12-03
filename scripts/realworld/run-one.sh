@@ -35,7 +35,7 @@ echo "$code $(node -p "($EPOCHREALTIME - $start).toFixed(1)")" > "$out/plain"
 
 step tzfuzz
 start=$(date +%s)
-timeout 3600 tzfuzz . --concurrency "$concurrency" > "$out/tzfuzz.out" 2> "$out/tzfuzz.err"
+timeout 3600 tzfuzz . --concurrency "$concurrency" ${TZFUZZ_ARGS:-} > "$out/tzfuzz.out" 2> "$out/tzfuzz.err"
 code=$?
 echo "$code $(( $(date +%s) - start ))" > "$out/tzfuzz"
 cp .tzfuzz/report.json .tzfuzz/report.md "$out/" 2>/dev/null
