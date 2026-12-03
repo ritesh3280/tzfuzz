@@ -1,0 +1,32 @@
+[
+  {
+    "mutant": "cron-schedule#4",
+    "expression": "new Date(\"2020-01-31T15:00:00Z\").getMonth() -> new Date(\"2020-01-31T15:00:00Z\").getUTCMonth()",
+    "killedZone": "Asia/Tokyo",
+    "killedOriginal": "1",
+    "killedMutated": "0",
+    "quietZone": "America/Los_Angeles",
+    "quietOriginal": "0",
+    "quietMutated": "0"
+  },
+  {
+    "mutant": "cron-schedule#5",
+    "expression": "new Date(\"2020-01-01T03:00:00Z\").getUTCFullYear() -> new Date(\"2020-01-01T03:00:00Z\").getFullYear()",
+    "killedZone": "America/Los_Angeles",
+    "killedOriginal": "2020",
+    "killedMutated": "2019",
+    "quietZone": "Asia/Tokyo",
+    "quietOriginal": "2020",
+    "quietMutated": "2020"
+  },
+  {
+    "mutant": "cron-schedule#1",
+    "expression": "new Date(\"2026-06-15T12:00:00Z\").getHours() -> new Date(\"2026-06-15T12:00:00Z\").getUTCHours()",
+    "killedZone": "Asia/Tokyo",
+    "killedOriginal": "21",
+    "killedMutated": "12",
+    "quietZone": "UTC",
+    "quietOriginal": "12",
+    "quietMutated": "12"
+  }
+]

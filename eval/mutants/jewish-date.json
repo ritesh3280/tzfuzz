@@ -1,0 +1,90 @@
+{
+  "repo": "jewish-date",
+  "sha": "92fe2febaf6397f3f2abf3654323a3ee949b8a3d",
+  "siteCounts": {
+    "getter-local-to-utc": 4,
+    "getter-utc-to-local": 0,
+    "day-arithmetic-as-24h": 0,
+    "constructor-local-to-utc": 0,
+    "constructor-utc-to-local": 0,
+    "date-only-string-to-local": 0,
+    "local-string-to-utc": 0,
+    "timezone-offset-negated": 0,
+    "timezone-offset-zero": 0,
+    "time-zone-option-dropped": 0,
+    "day-boundary-in-utc": 1,
+    "iso-slice-for-local-date": 0
+  },
+  "totalSites": 5,
+  "zonePinning": {
+    "testAndSetupFiles": 4,
+    "pinningTz": []
+  },
+  "mutants": [
+    {
+      "id": "jewish-date#1",
+      "repo": "jewish-date",
+      "operator": "getter-local-to-utc",
+      "family": "a",
+      "start": 5256,
+      "end": 5267,
+      "replacement": ".getUTCMonth()",
+      "file": "src/jewishDate.ts",
+      "line": 182,
+      "fileHash": "b4084213fab5cccbfeb929df810c72758beb31fafc682b805767a472f5d59837",
+      "original": ".getMonth()"
+    },
+    {
+      "id": "jewish-date#2",
+      "repo": "jewish-date",
+      "operator": "day-boundary-in-utc",
+      "family": "g",
+      "start": 6694,
+      "end": 6715,
+      "replacement": ".setUTCHours(0, 0, 0, 0)",
+      "file": "src/jewishDate.ts",
+      "line": 225,
+      "fileHash": "b4084213fab5cccbfeb929df810c72758beb31fafc682b805767a472f5d59837",
+      "original": ".setHours(0, 0, 0, 0)"
+    },
+    {
+      "id": "jewish-date#3",
+      "repo": "jewish-date",
+      "operator": "getter-local-to-utc",
+      "family": "a",
+      "start": 5037,
+      "end": 5051,
+      "replacement": ".getUTCFullYear()",
+      "file": "src/jewishDate.ts",
+      "line": 176,
+      "fileHash": "b4084213fab5cccbfeb929df810c72758beb31fafc682b805767a472f5d59837",
+      "original": ".getFullYear()"
+    },
+    {
+      "id": "jewish-date#4",
+      "repo": "jewish-date",
+      "operator": "getter-local-to-utc",
+      "family": "a",
+      "start": 6581,
+      "end": 6592,
+      "replacement": ".getUTCHours()",
+      "file": "src/jewishDate.ts",
+      "line": 223,
+      "fileHash": "b4084213fab5cccbfeb929df810c72758beb31fafc682b805767a472f5d59837",
+      "original": ".getHours()"
+    },
+    {
+      "id": "jewish-date#5",
+      "repo": "jewish-date",
+      "operator": "getter-local-to-utc",
+      "family": "a",
+      "start": 5292,
+      "end": 5302,
+      "replacement": ".getUTCDate()",
+      "file": "src/jewishDate.ts",
+      "line": 184,
+      "fileHash": "b4084213fab5cccbfeb929df810c72758beb31fafc682b805767a472f5d59837",
+      "original": ".getDate()"
+    }
+  ]
+}
