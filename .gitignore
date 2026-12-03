@@ -5,3 +5,4 @@ dist
 .tzfuzz
 /samples
 __pycache__/
+eval/work/
