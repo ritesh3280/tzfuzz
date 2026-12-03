@@ -409,3 +409,19 @@ test('sweep: a test already excluded is not excluded again for failing with a fr
   assert.deepEqual(summary(result).failures.map(([id, scenario]) => [id, scenario]), [['t.js > waits', noon.id]]);
   assert.equal(calls.filter((c) => c.key === 'control').length, 2);
 });
+
+test('sweep: the baselines and the control never run at the same time, however high the concurrency', async () => {
+  let inFlight = 0;
+  let mostAtOnce = 0;
+  const setupKeys = new Set(['baseline', 'control']);
+  const run = async (dir, adapter, target) => {
+    const key = target === null ? 'baseline' : target.clockOnly ? 'control' : target.id;
+    const isSetup = setupKeys.has(key);
+    if (isSetup) mostAtOnce = Math.max(mostAtOnce, ++inFlight);
+    await sleep(15);
+    if (isSetup) inFlight--;
+    return runResult(target, [passing('ok')]);
+  };
+  await sweep('/p', nodeTestAdapter, SCENARIOS, { ...SCRIPTED, concurrency: 5, run });
+  assert.equal(mostAtOnce, 1);
+});

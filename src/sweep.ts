@@ -127,7 +127,9 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
     onProgress?.({ phase, done: ++counts[phase], total: totals[phase], scenario: target, newFailures: 0, error: result.error });
     return result;
   };
-  const [first, second, control] = await pool([null, null, controlTarget], concurrency, (target) => setupRun(target));
+  const first = await setupRun(null);
+  const second = await setupRun(null);
+  const control = await setupRun(controlTarget);
   for (const result of [first, second]) {
     if (result.status === 'error') throw new Error(`tzfuzz: the project's tests didn't run normally (without tzfuzz): ${result.error}`);
   }
