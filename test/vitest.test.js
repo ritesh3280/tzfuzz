@@ -203,6 +203,20 @@ test('runScenario with Vitest: a project that pins TZ is reported for the whole 
   }
 });
 
+test('runScenario with Vitest: a TZ pin in one file marks only that file, and the other file still fails per zone', async () => {
+  const run = await runScenario(fixture('vitest-zone-mixed'), vitestAdapter, scenario('Asia/Tokyo'));
+  assert.equal(run.status, 'ok', run.error);
+  assert.deepEqual(run.zoneOverride, { scope: 'files', files: ['test/pins.test.js'] });
+  const got = Object.fromEntries(run.tests.map((t) => [t.id, t.status]));
+  assert.deepEqual(got, { 'test/pins.test.js > reads a fixed date': 'passed', 'test/plain.test.js > utc date is the local date': 'failed' });
+});
+
+test('runScenario with Vitest: files sharing a process (isolate: false) can not be told apart, so the whole run counts', async () => {
+  const run = await runScenario(fixture('vitest-zone-shared'), vitestAdapter, scenario('Asia/Tokyo'));
+  assert.equal(run.status, 'ok', run.error);
+  assert.deepEqual(run.zoneOverride, { scope: 'run' });
+});
+
 // Re-running single results (`only`).
 
 test('vitestCommand with only: -t and the file filter, with the script’s own -t removed', () => {

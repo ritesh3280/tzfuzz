@@ -184,25 +184,21 @@ function describeOverride({ expected, actual }: ZoneReport): string {
 }
 
 /**
- * Turns the register's reports into warnings and a zoneOverride. A report from a process whose
- * argv[1] is a test file in the results (node:test runs each file in its own process) covers only
- * that file. Any other report (a Vitest worker, node:test with no isolation) covers the whole run.
+ * Turns the register's reports into warnings and a zoneOverride. A report from a process
+ * that names a test file in the results (a node:test file process, or a Vitest worker's current
+ * file) covers only that file. Any other report, or reports from every file, cover the whole run.
  */
 function zoneOverrideOf(reports: ZoneReport[], dir: string, tests: TestResult[]): Pick<RunResult, 'warnings' | 'zoneOverride'> {
   if (reports.length === 0) return { warnings: [], zoneOverride: null };
   const testFiles = new Set(tests.map((t) => t.file));
-  const files = new Set<string>();
-  let wholeRun = false;
-  const warnings = new Set<string>();
-  for (const report of reports) {
+  const reported = reports.map((report) => {
     const file = report.file === null ? null : path.relative(dir, path.resolve(dir, report.file)).split(path.sep).join('/');
-    const where = file !== null && testFiles.has(file) ? file : null;
-    if (where) files.add(where);
-    else wholeRun = true;
-    warnings.add(`${where ?? 'the project'} ${describeOverride(report)}`);
-  }
+    return { report, where: file !== null && testFiles.has(file) ? file : null };
+  });
+  const files = new Set(reported.flatMap(({ where }) => (where === null ? [] : [where])));
+  const wholeRun = reported.some(({ where }) => where === null) || files.size === testFiles.size;
   return {
-    warnings: [...warnings],
+    warnings: [...new Set(reported.map(({ report, where }) => `${wholeRun || where === null ? 'the project' : where} ${describeOverride(report)}`))],
     zoneOverride: wholeRun ? { scope: 'run' } : { scope: 'files', files: [...files].sort() },
   };
 }
