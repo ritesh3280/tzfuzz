@@ -101,6 +101,18 @@ test('cli: a project whose only test file fails to load exits 2 instead of repor
   assert.equal(existsSync(path.join(dir, '.tzfuzz')), false);
 });
 
+test('cli: a baseline killed by a signal names it and does not suggest a build step', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tzfuzz-cli-killed-'));
+  mkdirSync(path.join(dir, 'test'));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test --test-isolation=none "test/*.test.js"' } }));
+  writeFileSync(path.join(dir, 'test/kill.test.js'), "process.kill(process.pid, 'SIGKILL');\n");
+  const result = cli([dir, '--zones', 'UTC', '--preset', 'quick']);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /didn't run normally .*killed by SIGKILL, likely out of memory; try --concurrency 1/);
+  assert.doesNotMatch(result.stderr, /exit code null/);
+  assert.doesNotMatch(result.stderr, /pretest/);
+});
+
 test('cli: Ctrl-C stops tzfuzz with exit 130 and leaves no test process running', async () => {
   const dir = copyOf('node-hang');
   const pidFile = path.join(dir, 'hang.pid');

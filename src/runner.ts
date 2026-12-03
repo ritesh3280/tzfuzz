@@ -87,8 +87,14 @@ export function scenarioEnv(
 
 interface Exit {
   exitCode: number | null;
+  signal: NodeJS.Signals | null;
   timedOut: boolean;
   output: string;
+}
+
+export function exitCause(exitCode: number | null, signal: NodeJS.Signals | null): string {
+  if (signal === null) return `exit code ${exitCode}`;
+  return signal === 'SIGKILL' ? 'killed by SIGKILL, likely out of memory; try --concurrency 1' : `killed by ${signal}`;
 }
 
 // Runs that are still going, so they can be killed if tzfuzz itself exits.
@@ -133,12 +139,12 @@ function run(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: num
       killTree(child);
     }, timeoutMs);
     child.on('error', (error) => keep(`\ntzfuzz: could not start the runner: ${error.message}\n`));
-    child.on('close', (exitCode) => {
+    child.on('close', (exitCode, signal) => {
       clearTimeout(timer);
       active.delete(child);
       // Anything the run left behind, such as a server a test started and never stopped.
       killTree(child);
-      resolve({ exitCode, timedOut, output });
+      resolve({ exitCode, signal, timedOut, output });
     });
   });
 }
@@ -255,7 +261,7 @@ export async function runScenario(
     const zoneReport = path.join(tmp, 'zone-report.jsonl');
     const command = adapter.command({ dir, resultsFile, only });
     const env = scenarioEnv(scenario, process.env, command.env, zoneReport);
-    const { exitCode, timedOut, output } = await run(command.args, dir, env, timeoutMs);
+    const { exitCode, signal, timedOut, output } = await run(command.args, dir, env, timeoutMs);
     const reports = await readZoneReports(zoneReport);
     const done = { scenario, exitCode, output, durationMs: Math.round(performance.now() - started) };
     const failed = (error: string): RunResult => ({
@@ -271,7 +277,7 @@ export async function runScenario(
     try {
       tests = finishResults(adapter.parse(resultsFile, dir), dir);
     } catch (error) {
-      return failed(`no usable results (exit code ${exitCode}): ${(error as Error).message}`);
+      return failed(`no usable results (${exitCause(exitCode, signal)}): ${(error as Error).message}`);
     }
     if (only) {
       // Name and file filters can also run duplicates, same-named tests elsewhere, and whole files
@@ -280,7 +286,7 @@ export async function runScenario(
       if (!target) return failed(`test not found in the re-run: ${only.id}`);
       tests = [target];
     }
-    if (tests.length === 0) return failed(`no tests ran (exit code ${exitCode})`);
+    if (tests.length === 0) return failed(`no tests ran (${exitCause(exitCode, signal)})`);
     return { ...done, status: 'ok', tests, ...zoneOverrideOf(reports, dir, tests) };
   } finally {
     await rm(tmp, { recursive: true, force: true });

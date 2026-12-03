@@ -203,6 +203,19 @@ test('runScenario: runs without usable results are errors, never passes', async 
   assert.match(hangs.error, /timed out after 300 ms/);
 });
 
+test('runScenario: a run killed by a signal names the signal, and says out of memory only for SIGKILL', async () => {
+  const dir = fixture('node-basic');
+  const killedBy = (signal) => runScenario(dir, { ...nodeTestAdapter, command: () => ({ args: ['-e', `process.kill(process.pid, '${signal}')`], env: {} }) }, UTC_EARLY);
+  const killed = await killedBy('SIGKILL');
+  assert.equal(killed.status, 'error');
+  assert.equal(killed.exitCode, null);
+  assert.match(killed.error, /^no usable results \(killed by SIGKILL, likely out of memory; try --concurrency 1\): /);
+  const terminated = await killedBy('SIGTERM');
+  assert.match(terminated.error, /^no usable results \(killed by SIGTERM\): /);
+  const exited = await runScenario(dir, { ...nodeTestAdapter, command: () => ({ args: ['-e', 'process.exit(3)'], env: {} }) }, UTC_EARLY);
+  assert.match(exited.error, /^no usable results \(exit code 3\): /);
+});
+
 test('runScenario: a test script tzfuzz cannot run throws instead of failing every run', async () => {
   const broken = { ...nodeTestAdapter, command: () => nodeTestCommand('npm run build && node --test', '/tmp/r.json') };
   await assert.rejects(runScenario(fixture('node-basic'), broken, UTC_EARLY), /without a shell/);

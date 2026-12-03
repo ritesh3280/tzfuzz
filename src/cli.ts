@@ -113,7 +113,8 @@ async function run(argv: string[]): Promise<number> {
   } catch (error) {
     progress.clear();
     const message = (error as Error).message;
-    write(`${message}\n${message.includes("didn't run normally") ? `${BUILD_FIRST}\n` : ''}`);
+    const crashed = /killed by SIG|timed out/.test(message);
+    write(`${message}\n${message.includes("didn't run normally") && !crashed ? `${BUILD_FIRST}\n` : ''}`);
     return 2;
   }
   const shrunk = options.shrink
