@@ -216,6 +216,14 @@ test('runScenario: a run killed by a signal names the signal, and says out of me
   assert.match(exited.error, /^no usable results \(exit code 3\): /);
 });
 
+test('runScenario: Playwright failing to launch a browser is reported as unsupported browser mode', async () => {
+  const dir = fixture('node-basic');
+  const text = "browserType.launch: Executable doesn't exist at /cache/chromium\\nLooks like Playwright was just installed";
+  const run = await runScenario(dir, { ...nodeTestAdapter, command: () => ({ args: ['-e', `console.error("${text}")`], env: {} }) }, UTC_EARLY);
+  assert.equal(run.status, 'error');
+  assert.match(run.error, /^Vitest browser mode is not supported: /);
+});
+
 test('runScenario: a test script tzfuzz cannot run throws instead of failing every run', async () => {
   const broken = { ...nodeTestAdapter, command: () => nodeTestCommand('npm run build && node --test', '/tmp/r.json') };
   await assert.rejects(runScenario(fixture('node-basic'), broken, UTC_EARLY), /without a shell/);

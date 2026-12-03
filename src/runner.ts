@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { finishResults, type Adapter, type TestResult } from './adapters/types.js';
+import { BROWSER_LAUNCH_FAILURE, BROWSER_MODE_UNSUPPORTED } from './adapters/vitest.js';
 import type { Scenario } from './scenarios.js';
 
 export const REGISTER_URL = new URL('./clock/register.js', import.meta.url).href;
@@ -272,6 +273,7 @@ export async function runScenario(
       ...zoneOverrideOf(reports, dir, []),
     });
 
+    if (BROWSER_LAUNCH_FAILURE.test(output)) return failed(BROWSER_MODE_UNSUPPORTED);
     if (timedOut) return failed(`timed out after ${timeoutMs} ms`);
     let tests: TestResult[];
     try {

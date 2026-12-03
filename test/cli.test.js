@@ -113,6 +113,17 @@ test('cli: a baseline killed by a signal names it and does not suggest a build s
   assert.doesNotMatch(result.stderr, /pretest/);
 });
 
+test('cli: a run that fails launching Playwright says browser mode is not supported, with no build step hint', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tzfuzz-cli-browser-'));
+  mkdirSync(path.join(dir, 'test'));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test --test-isolation=none "test/*.test.js"' } }));
+  writeFileSync(path.join(dir, 'test/launch.test.js'), "console.error(\"browserType.launch: Executable doesn't exist at /cache/chromium\\nLooks like Playwright was just installed\");\nprocess.exit(1);\n");
+  const result = cli([dir, '--zones', 'UTC', '--preset', 'quick']);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /didn't run normally .*Vitest browser mode is not supported/);
+  assert.doesNotMatch(result.stderr, /pretest/);
+});
+
 test('cli: Ctrl-C stops tzfuzz with exit 130 and leaves no test process running', async () => {
   const dir = copyOf('node-hang');
   const pidFile = path.join(dir, 'hang.pid');
