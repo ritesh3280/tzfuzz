@@ -108,7 +108,8 @@ test('cli: a baseline killed by a signal names it and does not suggest a build s
   writeFileSync(path.join(dir, 'test/kill.test.js'), "process.kill(process.pid, 'SIGKILL');\n");
   const result = cli([dir, '--zones', 'UTC', '--preset', 'quick']);
   assert.equal(result.status, 2, result.stderr);
-  assert.match(result.stderr, /didn't run normally .*killed by SIGKILL, likely out of memory; try --concurrency 1/);
+  assert.match(result.stderr, /didn't run normally .*the suite itself was killed by SIGKILL, likely out of memory; give it more memory/);
+  assert.doesNotMatch(result.stderr, /--concurrency/);
   assert.doesNotMatch(result.stderr, /exit code null/);
   assert.doesNotMatch(result.stderr, /pretest/);
 });

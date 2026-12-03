@@ -205,11 +205,14 @@ test('runScenario: runs without usable results are errors, never passes', async 
 
 test('runScenario: a run killed by a signal names the signal, and says out of memory only for SIGKILL', async () => {
   const dir = fixture('node-basic');
-  const killedBy = (signal) => runScenario(dir, { ...nodeTestAdapter, command: () => ({ args: ['-e', `process.kill(process.pid, '${signal}')`], env: {} }) }, UTC_EARLY);
+  const killedBy = (signal, target = UTC_EARLY) => runScenario(dir, { ...nodeTestAdapter, command: () => ({ args: ['-e', `process.kill(process.pid, '${signal}')`], env: {} }) }, target);
   const killed = await killedBy('SIGKILL');
   assert.equal(killed.status, 'error');
   assert.equal(killed.exitCode, null);
   assert.match(killed.error, /^no usable results \(killed by SIGKILL, likely out of memory; try --concurrency 1\): /);
+  const suiteKilled = /^no usable results \(the suite itself was killed by SIGKILL, likely out of memory; give it more memory\): /;
+  assert.match((await killedBy('SIGKILL', null)).error, suiteKilled);
+  assert.match((await killedBy('SIGKILL', { clockOnly: true, instant: Date.UTC(2026, 5, 15, 12), tick: true })).error, suiteKilled);
   const terminated = await killedBy('SIGTERM');
   assert.match(terminated.error, /^no usable results \(killed by SIGTERM\): /);
   const exited = await runScenario(dir, { ...nodeTestAdapter, command: () => ({ args: ['-e', 'process.exit(3)'], env: {} }) }, UTC_EARLY);

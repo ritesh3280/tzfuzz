@@ -93,9 +93,12 @@ interface Exit {
   output: string;
 }
 
-export function exitCause(exitCode: number | null, signal: NodeJS.Signals | null): string {
+export function exitCause(exitCode: number | null, signal: NodeJS.Signals | null, alongsideOtherRuns: boolean): string {
   if (signal === null) return `exit code ${exitCode}`;
-  return signal === 'SIGKILL' ? 'killed by SIGKILL, likely out of memory; try --concurrency 1' : `killed by ${signal}`;
+  if (signal !== 'SIGKILL') return `killed by ${signal}`;
+  return alongsideOtherRuns
+    ? 'killed by SIGKILL, likely out of memory; try --concurrency 1'
+    : 'the suite itself was killed by SIGKILL, likely out of memory; give it more memory';
 }
 
 // Runs that are still going, so they can be killed if tzfuzz itself exits.
@@ -260,6 +263,7 @@ export async function runScenario(
     const env = scenarioEnv(scenario, process.env, command.env, zoneReport);
     const { exitCode, signal, timedOut, output } = await run(command.args, dir, env, timeoutMs);
     const reports = await readZoneReports(zoneReport);
+    const alongsideOtherRuns = scenario !== null && !('clockOnly' in scenario);
     const done = { scenario, exitCode, output, durationMs: Math.round(performance.now() - started) };
     const failed = (error: string): RunResult => ({
       ...done,
@@ -275,7 +279,7 @@ export async function runScenario(
     try {
       tests = finishResults(adapter.parse(resultsFile, dir), dir);
     } catch (error) {
-      return failed(`no usable results (${exitCause(exitCode, signal)}): ${(error as Error).message}`);
+      return failed(`no usable results (${exitCause(exitCode, signal, alongsideOtherRuns)}): ${(error as Error).message}`);
     }
     if (only) {
       // Name and file filters can also run duplicates, same-named tests elsewhere, and whole files
@@ -284,7 +288,7 @@ export async function runScenario(
       if (!target) return failed(`test not found in the re-run: ${only.id}`);
       tests = [target];
     }
-    if (tests.length === 0) return failed(`no tests ran (${exitCause(exitCode, signal)})`);
+    if (tests.length === 0) return failed(`no tests ran (${exitCause(exitCode, signal, alongsideOtherRuns)})`);
     return { ...done, status: 'ok', tests, ...zoneOverrideOf(reports, dir, tests) };
   } finally {
     await rm(tmp, { recursive: true, force: true });
