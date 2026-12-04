@@ -36,6 +36,17 @@ export interface Failure {
 
 export const CONFIRMATIONS_PER_TEST = 3;
 
+export const isConfirmed = (failure: Failure) => failure.scenariosInOrder.some((scenario) => scenario.confirmation === 'confirmed');
+
+export function confirmedGroups(failures: readonly Failure[]): Failure[][] {
+  const groups = new Map<string, Failure[]>();
+  for (const failure of failures.filter(isConfirmed)) {
+    const key = JSON.stringify(failure.scenariosInOrder.map((entry) => entry.scenario.id).sort());
+    groups.set(key, [...(groups.get(key) ?? []), failure]);
+  }
+  return [...groups.values()];
+}
+
 export interface SweepProgress {
   phase: 'baseline' | 'control' | 'scenario' | 'confirm';
   /** Finished runs in this phase, and how many it has so far. */
@@ -75,6 +86,8 @@ export interface SweepResult {
   unmatched: { scenario: Scenario; test: TestResult }[];
   /** Scenario runs that produced no usable results. Never counted as passes or failures. */
   errors: { scenario: Scenario; error: string }[];
+  /** Zones with at least two scenarios where every run errored although the baseline and control ran. Absent when none. */
+  zoneCrashes?: { zone: string; runs: number; error: string }[];
   stats: { runs: number; confirmations: number; durationMs: number; scenarioTimeoutMs: number; controlInstant: number };
   environment: { node: string; tzdata: string | null };
 }
@@ -180,6 +193,10 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
       } else excluded.push({ test, reason: 'failed' });
     }
   }
+  if (comparable.size === 0) {
+    const example = excluded[0] ? `: ${excluded[0].test.id}, ${excluded[0].reason}` : '';
+    throw new Error(`tzfuzz: no tests could be compared, so nothing was checked (${excluded.length} excluded${example})`);
+  }
   const realTime = new Set(failsAtRealTime.map((t) => t.id));
 
   // Hook and file results don't appear in a passing run, so they count unless they failed somewhere.
@@ -234,6 +251,11 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
   results.forEach((result, index) => {
     if (result.status === 'error') errors.push({ scenario: scenarios[index], error: result.error ?? 'unknown error' });
   });
+  const zoneCrashes = [...new Set(scenarios.map((scenario) => scenario.zone))].flatMap((zone) => {
+    const failed = errors.filter((entry) => entry.scenario.zone === zone);
+    const runs = scenarios.filter((scenario) => scenario.zone === zone).length;
+    return runs >= 2 && failed.length === runs ? [{ zone, runs, error: failed[0].error }] : [];
+  });
   if (errors.length === scenarios.length) {
     throw new Error(`tzfuzz: every scenario run failed to produce results, for example: ${errors[0].error}`);
   }
@@ -277,6 +299,7 @@ export async function sweep(dir: string, adapter: Adapter, scenarios: readonly S
     failuresByTestId,
     unmatched,
     errors,
+    ...(zoneCrashes.length ? { zoneCrashes } : {}),
     stats: { runs, confirmations: jobs.length, durationMs: Math.round(performance.now() - started), scenarioTimeoutMs, controlInstant: controlTarget.instant },
     environment: { node: process.version, tzdata: process.versions.tz ?? null },
   };

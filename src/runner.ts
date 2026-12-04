@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { finishResults, type Adapter, type TestResult } from './adapters/types.js';
+import { BROWSER_LAUNCH_FAILURE, BROWSER_MODE_UNSUPPORTED } from './adapters/vitest.js';
 import type { Scenario } from './scenarios.js';
 
 export const REGISTER_URL = new URL('./clock/register.js', import.meta.url).href;
@@ -87,8 +88,17 @@ export function scenarioEnv(
 
 interface Exit {
   exitCode: number | null;
+  signal: NodeJS.Signals | null;
   timedOut: boolean;
   output: string;
+}
+
+export function exitCause(exitCode: number | null, signal: NodeJS.Signals | null, alongsideOtherRuns: boolean): string {
+  if (signal === null) return `exit code ${exitCode}`;
+  if (signal !== 'SIGKILL') return `killed by ${signal}`;
+  return alongsideOtherRuns
+    ? 'killed by SIGKILL, likely out of memory; try --concurrency 1'
+    : 'the suite itself was killed by SIGKILL, likely out of memory; give it more memory';
 }
 
 // Runs that are still going, so they can be killed if tzfuzz itself exits.
@@ -133,12 +143,12 @@ function run(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: num
       killTree(child);
     }, timeoutMs);
     child.on('error', (error) => keep(`\ntzfuzz: could not start the runner: ${error.message}\n`));
-    child.on('close', (exitCode) => {
+    child.on('close', (exitCode, signal) => {
       clearTimeout(timer);
       active.delete(child);
       // Anything the run left behind, such as a server a test started and never stopped.
       killTree(child);
-      resolve({ exitCode, timedOut, output });
+      resolve({ exitCode, signal, timedOut, output });
     });
   });
 }
@@ -177,25 +187,21 @@ function describeOverride({ expected, actual }: ZoneReport): string {
 }
 
 /**
- * Turns the register's reports into warnings and a zoneOverride. A report from a process whose
- * argv[1] is a test file in the results (node:test runs each file in its own process) covers only
- * that file. Any other report (a Vitest worker, node:test with no isolation) covers the whole run.
+ * Turns the register's reports into warnings and a zoneOverride. A report from a process
+ * that names a test file in the results (a node:test file process, or a Vitest worker's current
+ * file) covers only that file. Any other report, or reports from every file, cover the whole run.
  */
 function zoneOverrideOf(reports: ZoneReport[], dir: string, tests: TestResult[]): Pick<RunResult, 'warnings' | 'zoneOverride'> {
   if (reports.length === 0) return { warnings: [], zoneOverride: null };
   const testFiles = new Set(tests.map((t) => t.file));
-  const files = new Set<string>();
-  let wholeRun = false;
-  const warnings = new Set<string>();
-  for (const report of reports) {
+  const reported = reports.map((report) => {
     const file = report.file === null ? null : path.relative(dir, path.resolve(dir, report.file)).split(path.sep).join('/');
-    const where = file !== null && testFiles.has(file) ? file : null;
-    if (where) files.add(where);
-    else wholeRun = true;
-    warnings.add(`${where ?? 'the project'} ${describeOverride(report)}`);
-  }
+    return { report, where: file !== null && testFiles.has(file) ? file : null };
+  });
+  const files = new Set(reported.flatMap(({ where }) => (where === null ? [] : [where])));
+  const wholeRun = reported.some(({ where }) => where === null) || files.size === testFiles.size;
   return {
-    warnings: [...warnings],
+    warnings: [...new Set(reported.map(({ report, where }) => `${wholeRun || where === null ? 'the project' : where} ${describeOverride(report)}`))],
     zoneOverride: wholeRun ? { scope: 'run' } : { scope: 'files', files: [...files].sort() },
   };
 }
@@ -255,8 +261,9 @@ export async function runScenario(
     const zoneReport = path.join(tmp, 'zone-report.jsonl');
     const command = adapter.command({ dir, resultsFile, only });
     const env = scenarioEnv(scenario, process.env, command.env, zoneReport);
-    const { exitCode, timedOut, output } = await run(command.args, dir, env, timeoutMs);
+    const { exitCode, signal, timedOut, output } = await run(command.args, dir, env, timeoutMs);
     const reports = await readZoneReports(zoneReport);
+    const alongsideOtherRuns = scenario !== null && !('clockOnly' in scenario);
     const done = { scenario, exitCode, output, durationMs: Math.round(performance.now() - started) };
     const failed = (error: string): RunResult => ({
       ...done,
@@ -266,12 +273,13 @@ export async function runScenario(
       ...zoneOverrideOf(reports, dir, []),
     });
 
+    if (BROWSER_LAUNCH_FAILURE.test(output)) return failed(BROWSER_MODE_UNSUPPORTED);
     if (timedOut) return failed(`timed out after ${timeoutMs} ms`);
     let tests: TestResult[];
     try {
       tests = finishResults(adapter.parse(resultsFile, dir), dir);
     } catch (error) {
-      return failed(`no usable results (exit code ${exitCode}): ${(error as Error).message}`);
+      return failed(`no usable results (${exitCause(exitCode, signal, alongsideOtherRuns)}): ${(error as Error).message}`);
     }
     if (only) {
       // Name and file filters can also run duplicates, same-named tests elsewhere, and whole files
@@ -280,7 +288,7 @@ export async function runScenario(
       if (!target) return failed(`test not found in the re-run: ${only.id}`);
       tests = [target];
     }
-    if (tests.length === 0) return failed(`no tests ran (exit code ${exitCode})`);
+    if (tests.length === 0) return failed(`no tests ran (${exitCause(exitCode, signal, alongsideOtherRuns)})`);
     return { ...done, status: 'ok', tests, ...zoneOverrideOf(reports, dir, tests) };
   } finally {
     await rm(tmp, { recursive: true, force: true });

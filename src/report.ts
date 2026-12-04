@@ -1,6 +1,6 @@
 import type { Preset } from './scenarios.js';
 import { changeKindOf, type ShrunkFailure, type ZoneResult } from './shrink.js';
-import type { Failure, SweepResult } from './sweep.js';
+import { confirmedGroups, isConfirmed, type Failure, type SweepResult } from './sweep.js';
 import { wallTime } from './tz.js';
 
 export interface ReportOptions {
@@ -65,7 +65,10 @@ function describeWindow(shrunk: Extract<ShrunkFailure, { outcome: 'shrunk' }>): 
   const alsoUtc = (text: string) => (zone === 'UTC' ? '' : ` (${text} UTC)`);
   const start = window.firstFailingInstant;
   const end = window.firstPassingInstantAfter;
-  if (window.kind === 'zone-only') return `fails at every time checked in ${window.zone} (zone-only)`;
+  if (window.kind === 'zone-only') {
+    const zonesFailing = shrunk.zones?.zones.filter((result) => result.status === 'failed').length ?? 0;
+    return zonesFailing > 1 ? 'fails at every time checked' : `fails at every time checked in ${window.zone} (zone-only)`;
+  }
   if (window.kind === 'unknown') return 'the failing time window wasn’t found';
   if (start !== null && end !== null && window.underAMinute) {
     return `fails for under a minute at ${at(start, zone)} ${where}${alsoUtc(at(start, 'UTC'))}`;
@@ -78,7 +81,14 @@ function describeWindow(shrunk: Extract<ShrunkFailure, { outcome: 'shrunk' }>): 
   return 'the failing time window’s edges weren’t found';
 }
 
-const zoneList = (zones: ZoneResult[]) => zones.map((zone) => zone.zone).join(', ');
+const MAX_ZONE_NAMES = 6;
+const MAX_ZONES_PASSING_FOR_EXCEPT = 3;
+const MAX_TESTS_LISTED = 5;
+
+function zoneList(zones: ZoneResult[]): string {
+  const names = zones.slice(0, MAX_ZONE_NAMES).map((zone) => zone.zone).join(', ');
+  return zones.length > MAX_ZONE_NAMES ? `${names} and ${zones.length - MAX_ZONE_NAMES} more` : names;
+}
 
 function describeZones(shrunk: Extract<ShrunkFailure, { outcome: 'shrunk' }>): string | null {
   if (shrunk.zonesSkipped) return 'the project sets TZ itself, so times are in UTC and other zones weren’t tried';
@@ -100,6 +110,10 @@ function describeZones(shrunk: Extract<ShrunkFailure, { outcome: 'shrunk' }>): s
     case 'listed': {
       const checked = applicable.length - notChecked.length;
       const unchecked = notChecked.length ? ` (${notChecked.length} not checked)` : '';
+      const passing = applicable.filter((zone) => zone.status === 'passed');
+      if (failing.length > MAX_ZONE_NAMES && notChecked.length === 0 && passing.length > 0 && passing.length <= MAX_ZONES_PASSING_FOR_EXCEPT) {
+        return `fails in every zone except ${zoneList(passing)} ${counted}`;
+      }
       return `fails in ${failing.length} of ${checked} zones${unchecked}${failing.length ? `: ${zoneList(failing)}` : ''}`;
     }
   }
@@ -114,14 +128,13 @@ export function describeFailure(shrunk: ShrunkFailure, failsAtRealTime = false):
   return parts.filter((part) => part !== null).join('; ');
 }
 
-const isConfirmed = (failure: Failure) => failure.scenariosInOrder.some((scenario) => scenario.confirmation === 'confirmed');
-
 function split(input: ReportInput) {
   const shrunkById = new Map(input.shrunk.map((shrunk) => [shrunk.test.id, shrunk]));
   const confident = input.sweep.failuresByTestId.filter(isConfirmed);
+  const groups = confirmedGroups(input.sweep.failuresByTestId);
   const lowConfidence = input.sweep.failuresByTestId.filter((failure) => !isConfirmed(failure));
   const passedSomewhere = input.sweep.baseline.excluded.filter((exclusion) => (exclusion.passedIn ?? []).length > 0);
-  return { shrunkById, confident, lowConfidence, passedSomewhere };
+  return { shrunkById, confident, groups, lowConfidence, passedSomewhere };
 }
 
 function failureLine(failure: Failure, shrunk: ShrunkFailure | undefined): string {
@@ -133,19 +146,30 @@ function failureLine(failure: Failure, shrunk: ShrunkFailure | undefined): strin
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 export function terminalSummary(input: ReportInput): string {
-  const { shrunkById, confident, lowConfidence, passedSomewhere } = split(input);
+  const { shrunkById, confident, groups, lowConfidence, passedSomewhere } = split(input);
   const { sweep } = input;
   const seconds = ((input.finishedAt - input.startedAt) / 1000).toFixed(1);
   const lines = [
-    `tzfuzz: ${plural(sweep.baseline.comparable, 'test')} compared across ${plural(input.scenarioCount, 'scenario')} in ${seconds} s: ${plural(confident.length, 'new failure')}`,
+    `tzfuzz: ${plural(sweep.baseline.comparable, 'test')} compared across ${plural(input.scenarioCount, 'scenario')} in ${seconds} s: ${plural(confident.length, 'new failure')}${groups.length < confident.length ? ` in ${plural(groups.length, 'group')}` : ''}`,
   ];
-  for (const failure of confident) {
-    lines.push(`  ✖ ${failure.test.id}`, `    ${failureLine(failure, shrunkById.get(failure.test.id))}`);
+  for (const [first, ...others] of groups) {
+    const line = failureLine(first, shrunkById.get(first.test.id));
+    if (others.length === 0) {
+      lines.push(`  ✖ ${first.test.id}`, `    ${line}`);
+      continue;
+    }
+    const members = [first, ...others];
+    const listed = members.slice(0, MAX_TESTS_LISTED).map((member) => `    - ${member.test.id}`);
+    const more = members.length > MAX_TESTS_LISTED ? [`    - and ${members.length - MAX_TESTS_LISTED} more`] : [];
+    lines.push(`  ✖ ${members.length} tests fail in the same scenarios`, `    ${line}`, ...listed, ...more);
   }
   if (lowConfidence.length) lines.push(`  low confidence (failed, but not when re-run alone): ${lowConfidence.map((failure) => failure.test.id).join(', ')}`);
   if (passedSomewhere.length) lines.push(`  fail in your setup but passed in some scenarios: ${plural(passedSomewhere.length, 'test')}`);
   if (sweep.baseline.excluded.length) lines.push(`  excluded: ${plural(sweep.baseline.excluded.length, 'test')} (see the report)`);
   if (sweep.unmatched.length) lines.push(`  unmatched: ${plural(sweep.unmatched.length, 'result')} whose test names changed under the fake clock`);
+  for (const crash of sweep.zoneCrashes ?? []) {
+    lines.push(`  ✖ every run in ${crash.zone} crashed or timed out (${crash.runs} of ${crash.runs}); the baseline passes`);
+  }
   if (sweep.errors.length) lines.push(`  errors: ${plural(sweep.errors.length, 'scenario')} produced no results`);
   if (input.writtenTo?.length) lines.push(`Reports: ${input.writtenTo.join(', ')}`);
   return lines.join('\n');
@@ -167,23 +191,34 @@ function zoneTable(zones: ZoneResult[]): string {
 const confidenceOf = (failure: Failure) =>
   failure.scenariosInOrder.map((scenario) => `${scenario.scenario.id}: ${scenario.confirmation}${scenario.zoneOverridden ? ' (zone overridden)' : ''}`).join(', ');
 
-function failureSection(failure: Failure, shrunk: ShrunkFailure | undefined): string {
-  const parts = [`### ${failure.test.id}`, '', failureLine(failure, shrunk), '', `Scenarios: ${confidenceOf(failure)}`];
-  if (failure.test.message) parts.push('', fence(failure.test.message));
-  if (shrunk?.outcome === 'shrunk') {
-    if (shrunk.zones) parts.push('', zoneTable(shrunk.zones.zones));
-    parts.push(
-      '',
-      'Reproduce (this exact instant was run and failed). Look for this test’s own result in the output: other broken tests or hooks in the suite can make the command exit non-zero on their own.',
-      '',
-      fence(shrunk.repro, 'sh'),
-    );
+function shrunkDetail(shrunk: ShrunkFailure | undefined): string[] {
+  if (shrunk?.outcome !== 'shrunk') return [];
+  return [
+    ...(shrunk.zones ? ['', zoneTable(shrunk.zones.zones)] : []),
+    '',
+    'Reproduce (this exact instant was run and failed). Look for this test’s own result in the output: other broken tests or hooks in the suite can make the command exit non-zero on their own.',
+    '',
+    fence(shrunk.repro, 'sh'),
+  ];
+}
+
+function failureSection(group: Failure[], shrunk: ShrunkFailure | undefined): string {
+  const [first] = group;
+  if (group.length === 1) {
+    return [`### ${first.test.id}`, '', failureLine(first, shrunk), '', `Scenarios: ${confidenceOf(first)}`, ...(first.test.message ? ['', fence(first.test.message)] : []), ...shrunkDetail(shrunk)].join('\n');
   }
-  return parts.join('\n');
+  const members = group.flatMap((failure) => [
+    `#### ${failure.test.id}`,
+    '',
+    `Scenarios: ${confidenceOf(failure)}`,
+    ...(failure.test.message ? ['', fence(failure.test.message)] : []),
+    '',
+  ]);
+  return [`### ${group.length} tests fail in the same scenarios`, '', failureLine(first, shrunk), ...shrunkDetail(shrunk), '', 'The reproduce command runs the first test of the group.', '', ...members].join('\n').trimEnd();
 }
 
 export function reportMarkdown(input: ReportInput): string {
-  const { shrunkById, confident, lowConfidence, passedSomewhere } = split(input);
+  const { shrunkById, confident, groups, lowConfidence, passedSomewhere } = split(input);
   const { sweep, options } = input;
   const scope = options.zones ? `zones ${options.zones.join(', ')}` : `preset ${options.preset}`;
   const sections = [
@@ -191,9 +226,9 @@ export function reportMarkdown(input: ReportInput): string {
     '',
     `tzfuzz ${input.version}, Node ${sweep.environment.node}, tzdata ${sweep.environment.tzdata ?? 'unknown'}, ${options.runner}, ${scope}, year ${options.year}, run ${new Date(input.startedAt).toISOString()}`,
     '',
-    `${plural(sweep.baseline.comparable, 'test')} compared across ${plural(input.scenarioCount, 'scenario')}, ${plural(confident.length, 'new failure')}.`,
+    `${plural(sweep.baseline.comparable, 'test')} compared across ${plural(input.scenarioCount, 'scenario')}, ${plural(confident.length, 'new failure')}${groups.length < confident.length ? ` in ${plural(groups.length, 'group')}` : ''}.`,
   ];
-  if (confident.length) sections.push('', '## New failures', '', confident.map((failure) => failureSection(failure, shrunkById.get(failure.test.id))).join('\n\n'));
+  if (confident.length) sections.push('', '## New failures', '', groups.map((group) => failureSection(group, shrunkById.get(group[0].test.id))).join('\n\n'));
   if (lowConfidence.length) {
     sections.push('', '## Low confidence', '', 'These failed in a scenario but not when re-run alone, so they may depend on another test or be flaky.', '');
     sections.push(lowConfidence.map((failure) => `- ${failure.test.id}: ${confidenceOf(failure)}`).join('\n'));
@@ -209,6 +244,10 @@ export function reportMarkdown(input: ReportInput): string {
     sections.push('', '## Unmatched', '', 'Failing results whose test names never appeared in the baseline, such as a name containing the date.', '');
     sections.push(sweep.unmatched.map((entry) => `- ${entry.test.id} in ${entry.scenario.id}`).join('\n'));
   }
+  if (sweep.zoneCrashes) {
+    sections.push('', '## Zones where every run crashed or timed out', '', 'The baseline and the clock control ran normally, so the project fails in these zones.', '');
+    sections.push(sweep.zoneCrashes.map((crash) => `- ${crash.zone}: ${crash.runs} of ${crash.runs} runs, for example: ${crash.error}`).join('\n'));
+  }
   if (sweep.errors.length) {
     sections.push('', '## Errors', '', sweep.errors.map((entry) => `- ${entry.scenario.id}: ${entry.error}`).join('\n'));
   }
@@ -217,8 +256,12 @@ export function reportMarkdown(input: ReportInput): string {
 
 export function reportJson(input: ReportInput): string {
   const { version, options, sweep, shrunk, startedAt, finishedAt } = input;
+  const groups = confirmedGroups(sweep.failuresByTestId).map((members) => ({
+    tests: members.map((failure) => ({ id: failure.test.id, message: failure.test.message ?? null })),
+    shrunk: shrunk.find((entry) => entry.test.id === members[0].test.id) ?? null,
+  }));
   return `${JSON.stringify(
-    { schema: 1, tzfuzz: version, options, startedAt: new Date(startedAt).toISOString(), finishedAt: new Date(finishedAt).toISOString(), environment: sweep.environment, sweep, shrunk },
+    { schema: 1, tzfuzz: version, options, startedAt: new Date(startedAt).toISOString(), finishedAt: new Date(finishedAt).toISOString(), environment: sweep.environment, sweep, groups, shrunk },
     null,
     2,
   )}\n`;

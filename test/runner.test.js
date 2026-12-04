@@ -203,6 +203,30 @@ test('runScenario: runs without usable results are errors, never passes', async 
   assert.match(hangs.error, /timed out after 300 ms/);
 });
 
+test('runScenario: a run killed by a signal names the signal, and says out of memory only for SIGKILL', async () => {
+  const dir = fixture('node-basic');
+  const killedBy = (signal, target = UTC_EARLY) => runScenario(dir, { ...nodeTestAdapter, command: () => ({ args: ['-e', `process.kill(process.pid, '${signal}')`], env: {} }) }, target);
+  const killed = await killedBy('SIGKILL');
+  assert.equal(killed.status, 'error');
+  assert.equal(killed.exitCode, null);
+  assert.match(killed.error, /^no usable results \(killed by SIGKILL, likely out of memory; try --concurrency 1\): /);
+  const suiteKilled = /^no usable results \(the suite itself was killed by SIGKILL, likely out of memory; give it more memory\): /;
+  assert.match((await killedBy('SIGKILL', null)).error, suiteKilled);
+  assert.match((await killedBy('SIGKILL', { clockOnly: true, instant: Date.UTC(2026, 5, 15, 12), tick: true })).error, suiteKilled);
+  const terminated = await killedBy('SIGTERM');
+  assert.match(terminated.error, /^no usable results \(killed by SIGTERM\): /);
+  const exited = await runScenario(dir, { ...nodeTestAdapter, command: () => ({ args: ['-e', 'process.exit(3)'], env: {} }) }, UTC_EARLY);
+  assert.match(exited.error, /^no usable results \(exit code 3\): /);
+});
+
+test('runScenario: Playwright failing to launch a browser is reported as unsupported browser mode', async () => {
+  const dir = fixture('node-basic');
+  const text = "browserType.launch: Executable doesn't exist at /cache/chromium\\nLooks like Playwright was just installed";
+  const run = await runScenario(dir, { ...nodeTestAdapter, command: () => ({ args: ['-e', `console.error("${text}")`], env: {} }) }, UTC_EARLY);
+  assert.equal(run.status, 'error');
+  assert.match(run.error, /^Vitest browser mode is not supported: /);
+});
+
 test('runScenario: a test script tzfuzz cannot run throws instead of failing every run', async () => {
   const broken = { ...nodeTestAdapter, command: () => nodeTestCommand('npm run build && node --test', '/tmp/r.json') };
   await assert.rejects(runScenario(fixture('node-basic'), broken, UTC_EARLY), /without a shell/);

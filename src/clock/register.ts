@@ -5,6 +5,17 @@ import { clockFromEnv } from './env.js';
 import { installClock } from './index.js';
 import { zoneCheck } from './zone-check.js';
 
+interface VitestWorkerState {
+  filepath?: string;
+  config?: { isolate?: boolean };
+}
+
+function runningFile(): string | null {
+  const worker = (globalThis as { __vitest_worker__?: VitestWorkerState }).__vitest_worker__;
+  if (worker === undefined) return process.argv[1] ?? null;
+  return worker.config?.isolate === false ? null : (worker.filepath ?? null);
+}
+
 const options = clockFromEnv(process.env);
 if (options) {
   // Set by tzfuzz's runner: the scenario's zone, and a file to report a project changing TZ itself.
@@ -15,7 +26,7 @@ if (options) {
     expected && reportFile
       ? zoneCheck(expected, (actual) => {
           // One short line per process: small appends to one file don't interleave.
-          const line = { pid: process.pid, file: process.argv[1] ?? null, expected, actual: actual ?? null };
+          const line = { pid: process.pid, file: runningFile(), expected, actual: actual ?? null };
           appendFileSync(reportFile, `${JSON.stringify(line)}\n`);
         })
       : undefined;

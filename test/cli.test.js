@@ -92,6 +92,74 @@ test('cli: a baseline that can’t run exits 2 with the build-first hint', () =>
   assert.equal(existsSync(path.join(dir, '.tzfuzz')), false);
 });
 
+test('cli: a project whose only test file fails to load exits 2 instead of reporting 0 new failures', () => {
+  const dir = copyOf('node-load-error');
+  const result = cli([dir, '--zones', 'UTC', '--preset', 'quick', '--year', '2026']);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /no tests could be compared, so nothing was checked \(1 excluded: test\/throws\.test\.js > \(file\), failed\)/);
+  assert.equal(result.stdout, '');
+  assert.equal(existsSync(path.join(dir, '.tzfuzz')), false);
+});
+
+test('cli: a baseline killed by a signal names it and does not suggest a build step', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tzfuzz-cli-killed-'));
+  mkdirSync(path.join(dir, 'test'));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test --test-isolation=none "test/*.test.js"' } }));
+  writeFileSync(path.join(dir, 'test/kill.test.js'), "process.kill(process.pid, 'SIGKILL');\n");
+  const result = cli([dir, '--zones', 'UTC', '--preset', 'quick']);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /didn't run normally .*the suite itself was killed by SIGKILL, likely out of memory; give it more memory/);
+  assert.doesNotMatch(result.stderr, /--concurrency/);
+  assert.doesNotMatch(result.stderr, /exit code null/);
+  assert.doesNotMatch(result.stderr, /pretest/);
+});
+
+test('cli: a run that fails launching Playwright says browser mode is not supported, with no build step hint', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tzfuzz-cli-browser-'));
+  mkdirSync(path.join(dir, 'test'));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test --test-isolation=none "test/*.test.js"' } }));
+  writeFileSync(path.join(dir, 'test/launch.test.js'), "console.error(\"browserType.launch: Executable doesn't exist at /cache/chromium\\nLooks like Playwright was just installed\");\nprocess.exit(1);\n");
+  const result = cli([dir, '--zones', 'UTC', '--preset', 'quick']);
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /didn't run normally .*Vitest browser mode is not supported/);
+  assert.doesNotMatch(result.stderr, /pretest/);
+});
+
+test('cli: a zone where every run crashes is reported and exits 1, though no test failed', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tzfuzz-cli-zonecrash-'));
+  mkdirSync(path.join(dir, 'test'));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test --test-isolation=none "test/*.test.js"' } }));
+  writeFileSync(path.join(dir, 'test/loop.test.js'), "import { test } from 'node:test';\nif (process.env.TZ === 'Asia/Tokyo') process.kill(process.pid, 'SIGKILL');\ntest('fine', () => {});\n");
+  const result = cli([dir, '--zones', 'UTC,Asia/Tokyo', '--preset', 'quick', '--year', '2026']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /: 0 new failures\n/);
+  assert.match(result.stdout, /\n {2}✖ every run in Asia\/Tokyo crashed or timed out \((\d+) of \1\); the baseline passes\n/);
+  assert.doesNotMatch(result.stdout, /every run in UTC/);
+  const json = JSON.parse(readFileSync(path.join(dir, '.tzfuzz/report.json'), 'utf8'));
+  assert.equal(json.sweep.zoneCrashes.length, 1);
+  assert.equal(json.sweep.zoneCrashes[0].zone, 'Asia/Tokyo');
+  assert.match(json.sweep.zoneCrashes[0].error, /killed by SIGKILL/);
+});
+
+test('cli: twelve tests failing in the same scenarios are one group, shrunk once, with none left over the limit', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'tzfuzz-cli-group-'));
+  mkdirSync(path.join(dir, 'test'));
+  writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test "test/*.test.js"' } }));
+  const names = Array.from({ length: 12 }, (_, i) => `t${String(i + 1).padStart(2, '0')}`);
+  const body = names.map((name) => `test('${name}', () => {\n  const now = new Date();\n  const pad = (n) => String(n).padStart(2, '0');\n  assert.equal(now.toISOString().slice(0, 10), \`\${now.getFullYear()}-\${pad(now.getMonth() + 1)}-\${pad(now.getDate())}\`);\n});`).join('\n');
+  writeFileSync(path.join(dir, 'test/same.test.js'), `import { test } from 'node:test';\nimport assert from 'node:assert/strict';\n${body}\n`);
+  const result = cli([dir, '--zones', 'Asia/Tokyo,UTC', '--preset', 'quick', '--year', '2026']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /: 12 new failures in 1 group\n {2}✖ 12 tests fail in the same scenarios\n {4}fails 2026-06-15 00:00–09:00 local in Asia\/Tokyo/);
+  assert.match(result.stdout, /\n {4}- test\/same\.test\.js > t05\n {4}- and 7 more\n/);
+  assert.doesNotMatch(result.stdout, /over the limit/);
+  const json = JSON.parse(readFileSync(path.join(dir, '.tzfuzz/report.json'), 'utf8'));
+  assert.deepEqual(json.shrunk.map((entry) => [entry.test.id, entry.outcome]), [['test/same.test.js > t01', 'shrunk']]);
+  assert.equal(json.groups.length, 1);
+  assert.equal(json.groups[0].tests.length, 12);
+  assert.match(json.groups[0].tests[11].message, /Expected values to be strictly equal/);
+});
+
 test('cli: Ctrl-C stops tzfuzz with exit 130 and leaves no test process running', async () => {
   const dir = copyOf('node-hang');
   const pidFile = path.join(dir, 'hang.pid');

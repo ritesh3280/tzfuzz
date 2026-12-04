@@ -136,6 +136,21 @@ test('sweep: results are kept in scenario order however runs finish, and errors 
   );
 });
 
+test('sweep: a zone where every run errors is a zone crash, but one passing run or a single run is not', async () => {
+  const scenarios = buildScenarios({ zones: ['Pacific/Pago_Pago', 'Asia/Tokyo', 'Asia/Kolkata'], categories: ['early', 'late'], year: 2026 });
+  assert.deepEqual(scenarios.map((s) => s.id), ['Pacific/Pago_Pago@early', 'Pacific/Pago_Pago@late', 'Asia/Tokyo@early', 'Asia/Tokyo@late', 'Asia/Kolkata@early', 'Asia/Kolkata@late']);
+  const { run } = scripted((key, target) => {
+    if (key.startsWith('Pacific/Pago_Pago')) return runResult(target, [], { status: 'error', error: 'timed out after 60000 ms' });
+    if (key === 'Asia/Tokyo@early') return runResult(target, [], { status: 'error', error: 'it crashed' });
+    return runResult(target, [passing('a')]);
+  });
+  const result = await sweep('/p', nodeTestAdapter, scenarios, { ...SCRIPTED, run });
+  assert.deepEqual(result.zoneCrashes, [{ zone: 'Pacific/Pago_Pago', runs: 2, error: 'timed out after 60000 ms' }]);
+  assert.equal(result.errors.length, 3);
+  const single = await sweep('/p', nodeTestAdapter, [scenarios[0], scenarios[2]], { ...SCRIPTED, run: scripted((key, target) => (key.startsWith('Pacific') ? runResult(target, [], { status: 'error', error: 'x' }) : runResult(target, [passing('a')]))).run });
+  assert.equal(single.zoneCrashes, undefined);
+});
+
 test('sweep: why each test is excluded', async () => {
   const baselines = [
     // 'once' is only in the first run. 'clock' passes both, but fails in the control below.

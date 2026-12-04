@@ -64,6 +64,36 @@ test('describeFailure: each window shape', () => {
   assert.equal(describeFailure(shrunkWith({})), 'the failing time window’s edges weren’t found');
 });
 
+test('describeFailure: a zone-only failure in several zones names them and drops the single-zone wording', () => {
+  const failing = ['Asia/Shanghai', 'Asia/Tokyo', 'Asia/Kolkata', 'Asia/Dubai', 'Australia/Sydney', 'Pacific/Auckland', 'Pacific/Kiritimati'];
+  const passing = ['UTC', 'Europe/London', 'Europe/Berlin', 'Africa/Cairo', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Sao_Paulo', 'Pacific/Honolulu'];
+  const zones = [...failing.map((zone) => zoneRow(zone, 0, 'failed')), ...passing.map((zone) => zoneRow(zone, 0, 'passed'))];
+  assert.equal(zones.length, 17);
+  assert.equal(
+    describeFailure(shrunkWith({ kind: 'zone-only', zones: { zones, summary: 'listed', runs: 17 } })),
+    'fails at every time checked; fails in 7 of 17 zones: Asia/Shanghai, Asia/Tokyo, Asia/Kolkata, Asia/Dubai, Australia/Sydney, Pacific/Auckland and 1 more',
+  );
+  const one = [zoneRow('Asia/Kolkata', 330, 'failed'), zoneRow('UTC', 0, 'passed')];
+  assert.equal(
+    describeFailure(shrunkWith({ zone: 'Asia/Kolkata', kind: 'zone-only', zones: { zones: one, summary: 'listed', runs: 2 } })),
+    'fails at every time checked in Asia/Kolkata (zone-only); fails in 1 of 2 zones: Asia/Kolkata',
+  );
+});
+
+test('describeFailure: nearly every zone failing names the zones that pass, and long zone lists are capped at six names', () => {
+  const window = { start: Date.UTC(2026, 5, 14, 16), end: Date.UTC(2026, 5, 15, 0) };
+  const zoneClause = (failing, passing) => {
+    const zones = [...failing.map((zone) => zoneRow(zone, 0, 'failed')), ...passing.map((zone) => zoneRow(zone, 0, 'passed'))];
+    return describeFailure(shrunkWith({ ...window, zones: { zones, summary: 'listed', runs: zones.length } })).split('; ')[1];
+  };
+  const names = (count, prefix = 'f') => Array.from({ length: count }, (_, i) => `${prefix}${i + 1}`);
+  assert.equal(zoneClause(names(16), ['America/New_York']), 'fails in every zone except America/New_York (16 of 17)');
+  assert.equal(zoneClause(names(7), names(3, 'p')), 'fails in every zone except p1, p2, p3 (7 of 10)');
+  assert.equal(zoneClause(names(6), ['p1']), 'fails in 6 of 7 zones: f1, f2, f3, f4, f5, f6');
+  assert.equal(zoneClause(names(7), names(4, 'p')), 'fails in 7 of 11 zones: f1, f2, f3, f4, f5, f6 and 1 more');
+  assert.equal(zoneClause(names(12), names(5, 'p')), 'fails in 12 of 17 zones: f1, f2, f3, f4, f5, f6 and 6 more');
+});
+
 test('describeFailure: zone summaries in words', () => {
   const window = { start: Date.UTC(2026, 5, 14, 16), end: Date.UTC(2026, 5, 15, 0) };
   const withZones = (summary, zones, extra = {}) => describeFailure(shrunkWith({ ...window, ...extra, zones: { zones, summary, runs: zones.length } })).split('; ')[1];
@@ -150,6 +180,64 @@ test('terminalSummary: counts, one line per confirmed failure, and the other gro
   const unshrunk = terminalSummary({ ...INPUT, shrunk: [], writtenTo: undefined });
   assert.match(unshrunk, /\n {4}fails in 1 scenario: Asia\/Shanghai@early; also failing right now\n/);
   assert.doesNotMatch(unshrunk, /Reports:/);
+});
+
+const tokyoEarly = scenarioIn('Asia/Tokyo', 'early');
+const failureIn = (name, scenarios) => ({
+  test: { ...RESULT, id: `t.js > ${name}`, name, title: name, message: `message ${name}` },
+  failsAtRealTime: false,
+  scenariosInOrder: scenarios.map((scenario) => ({ scenario, result: RESULT, confirmation: 'confirmed', rerunMs: 100, zoneOverridden: false })),
+});
+const GROUPED = {
+  ...INPUT,
+  sweep: {
+    ...INPUT.sweep,
+    failuresByTestId: [
+      ...['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'].map((name) => failureIn(name, [shanghaiEarly, kolkataEarly])),
+      failureIn('b', [shanghaiEarly]),
+      failureIn('c', [shanghaiEarly, kolkataEarly, tokyoEarly]),
+      failureIn('d', [kolkataEarly, tokyoEarly]),
+    ],
+  },
+  shrunk: [],
+};
+
+test('failures with exactly the same failing scenarios are one group, in the terminal summary, report.md and report.json', () => {
+  assert.deepEqual(terminalSummary(GROUPED).split('\n').slice(0, 15), [
+    'tzfuzz: 7 tests compared across 24 scenarios in 12.3 s: 10 new failures in 4 groups',
+    '  ✖ 7 tests fail in the same scenarios',
+    '    fails in 2 scenarios: Asia/Shanghai@early, Asia/Kolkata@early',
+    '    - t.js > a1',
+    '    - t.js > a2',
+    '    - t.js > a3',
+    '    - t.js > a4',
+    '    - t.js > a5',
+    '    - and 2 more',
+    '  ✖ t.js > b',
+    '    fails in 1 scenario: Asia/Shanghai@early',
+    '  ✖ t.js > c',
+    '    fails in 3 scenarios: Asia/Shanghai@early, Asia/Kolkata@early, Asia/Tokyo@early',
+    '  ✖ t.js > d',
+    '    fails in 2 scenarios: Asia/Kolkata@early, Asia/Tokyo@early',
+  ]);
+  const markdown = reportMarkdown(GROUPED);
+  assert.ok(markdown.includes('10 new failures in 4 groups.\n'));
+  assert.ok(markdown.includes('\n### 7 tests fail in the same scenarios\n\nfails in 2 scenarios: Asia/Shanghai@early, Asia/Kolkata@early\n'));
+  assert.ok(markdown.includes('\n#### t.js > a3\n\nScenarios: Asia/Shanghai@early: confirmed, Asia/Kolkata@early: confirmed\n\n```\nmessage a3\n```\n'));
+  assert.ok(markdown.includes('\n### t.js > b\n'));
+  const { groups } = JSON.parse(reportJson(GROUPED));
+  assert.deepEqual(groups.map((group) => group.tests.length), [7, 1, 1, 1]);
+  assert.deepEqual(groups[0].tests[2], { id: 't.js > a3', message: 'message a3' });
+  assert.equal(groups[0].shrunk, null);
+});
+
+test('a zone crash is a line in the terminal summary, a section in report.md and a field in report.json', () => {
+  const crashed = { ...INPUT, sweep: { ...INPUT.sweep, zoneCrashes: [{ zone: 'Pacific/Pago_Pago', runs: 7, error: 'timed out after 60000 ms' }] } };
+  assert.ok(terminalSummary(crashed).includes('\n  ✖ every run in Pacific/Pago_Pago crashed or timed out (7 of 7); the baseline passes\n'));
+  assert.ok(reportMarkdown(crashed).includes('\n## Zones where every run crashed or timed out\n\nThe baseline and the clock control ran normally, so the project fails in these zones.\n\n- Pacific/Pago_Pago: 7 of 7 runs, for example: timed out after 60000 ms\n'));
+  assert.deepEqual(JSON.parse(reportJson(crashed)).sweep.zoneCrashes, [{ zone: 'Pacific/Pago_Pago', runs: 7, error: 'timed out after 60000 ms' }]);
+  assert.ok(!terminalSummary(INPUT).includes('every run in'));
+  assert.ok(!reportMarkdown(INPUT).includes('every run crashed'));
 });
 
 test('reportMarkdown: header, every section, the message fenced safely, the zone table and the repro', () => {

@@ -57,6 +57,27 @@ test('vitestCommand: browser mode is rejected, since TZ and the clock do not rea
   }
 });
 
+test('vitestAdapter.command: a config that enables browser mode is rejected, unless a --project may leave it out', () => {
+  const made = [];
+  const project = (script, config) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'tzfuzz-browser-'));
+    made.push(dir);
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: script } }));
+    for (const [name, text] of Object.entries(config)) writeFileSync(path.join(dir, name), text);
+    return dir;
+  };
+  try {
+    const enabled = "export default { test: { browser: { provider: 'playwright', enabled: true } } };";
+    const disabled = "export default { test: { browser: { enabled: false }, environment: 'node' } };";
+    assert.throws(() => vitestAdapter.command({ dir: project('vitest run', { 'vitest.config.js': enabled }) }), /Vitest browser mode is not supported/);
+    assert.throws(() => vitestAdapter.command({ dir: project('vitest run --config my.js', { 'my.js': enabled }) }), /Vitest browser mode is not supported/);
+    assert.throws(() => vitestAdapter.command({ dir: project('vitest run', { 'vitest.config.js': disabled }) }), /Vitest isn't installed/);
+    assert.throws(() => vitestAdapter.command({ dir: project('vitest run --project unit', { 'vitest.config.js': enabled }) }), /Vitest isn't installed/);
+  } finally {
+    for (const dir of made) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('vitestCommand: --no-fsModuleCache only for Vitest 5+, since 3 and 4 reject it', () => {
   assert.ok(vitestCommand('vitest', '/r.json', V5).args.includes('--no-fsModuleCache'));
   assert.ok(!vitestCommand('vitest', '/r.json', { ...V5, major: 4 }).args.includes('--no-fsModuleCache'));
@@ -180,6 +201,20 @@ test('runScenario with Vitest: a project that pins TZ is reported for the whole 
     assert.deepEqual(run.zoneOverride, { scope: 'run' }, name);
     assert.deepEqual(run.warnings, ['the project sets TZ to "UTC" during the run, so tests ran in "UTC" instead of "Asia/Tokyo"'], name);
   }
+});
+
+test('runScenario with Vitest: a TZ pin in one file marks only that file, and the other file still fails per zone', async () => {
+  const run = await runScenario(fixture('vitest-zone-mixed'), vitestAdapter, scenario('Asia/Tokyo'));
+  assert.equal(run.status, 'ok', run.error);
+  assert.deepEqual(run.zoneOverride, { scope: 'files', files: ['test/pins.test.js'] });
+  const got = Object.fromEntries(run.tests.map((t) => [t.id, t.status]));
+  assert.deepEqual(got, { 'test/pins.test.js > reads a fixed date': 'passed', 'test/plain.test.js > utc date is the local date': 'failed' });
+});
+
+test('runScenario with Vitest: files sharing a process (isolate: false) can not be told apart, so the whole run counts', async () => {
+  const run = await runScenario(fixture('vitest-zone-shared'), vitestAdapter, scenario('Asia/Tokyo'));
+  assert.equal(run.status, 'ok', run.error);
+  assert.deepEqual(run.zoneOverride, { scope: 'run' });
 });
 
 // Re-running single results (`only`).

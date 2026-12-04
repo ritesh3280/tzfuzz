@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { parseScript, readTestScript } from './script.js';
@@ -22,6 +22,22 @@ export function findVitest(dir: string): VitestInstall {
   const pkg = JSON.parse(readFileSync(pkgFile, 'utf8')) as { version: string; bin?: string | Record<string, string> };
   const bin = typeof pkg.bin === 'string' ? pkg.bin : (pkg.bin?.vitest ?? 'vitest.mjs');
   return { bin: path.resolve(path.dirname(pkgFile), bin), version: pkg.version, major: Number.parseInt(pkg.version, 10) };
+}
+
+export const BROWSER_MODE_UNSUPPORTED = "Vitest browser mode is not supported: tests run in a real browser, where TZ and the fake clock don't reach";
+export const BROWSER_LAUNCH_FAILURE = /Executable doesn't exist[\s\S]*playwright|playwright[\s\S]*Executable doesn't exist/i;
+const CONFIG_NAMES = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.cts', 'vitest.config.js', 'vitest.config.mjs', 'vitest.config.cjs', 'vite.config.ts', 'vite.config.mts', 'vite.config.js', 'vite.config.mjs'];
+const BROWSER_ENABLED = /\bbrowser\s*:\s*\{[^{}]*\benabled\s*:\s*true/;
+
+function configEnablesBrowser(dir: string, script: string): boolean {
+  const { args } = parseScript(script);
+  if (args.some((arg) => arg === '--project' || arg.startsWith('--project='))) return false;
+  const given = args.findIndex((arg) => arg === '--config' || arg === '-c');
+  const names = given >= 0 && args[given + 1] ? [args[given + 1]] : CONFIG_NAMES;
+  return names.some((name) => {
+    const file = path.resolve(dir, name);
+    return existsSync(file) && BROWSER_ENABLED.test(readFileSync(file, 'utf8'));
+  });
 }
 
 const isVitest = (command: string) => /(^|[\\/])vitest(\.mjs|\.cmd)?$/.test(command);
@@ -66,9 +82,7 @@ function withoutRemovedFlags(args: string[], extra: [string, boolean][] = []): s
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--browser' || arg.startsWith('--browser=') || arg.startsWith('--browser.')) {
-      throw new Error(
-        `tzfuzz: browser mode (${arg}) can't be tested: tests run in a real browser, where TZ and the fake clock don't reach`,
-      );
+      throw new Error(`tzfuzz: ${BROWSER_MODE_UNSUPPORTED} (${arg})`);
     }
     if (REMOVED_PREFIXES.some((prefix) => arg === prefix || arg.startsWith(`${prefix}.`) || arg.startsWith(`${prefix}=`) || (prefix.endsWith('.') && arg.startsWith(prefix)))) {
       continue;
@@ -201,7 +215,9 @@ export const vitestAdapter: Adapter = {
   },
 
   command({ dir, resultsFile, only }) {
-    return vitestCommand(readTestScript(dir), resultsFile, findVitest(dir), only);
+    const script = readTestScript(dir);
+    if (configEnablesBrowser(dir, script)) throw new Error(`tzfuzz: ${BROWSER_MODE_UNSUPPORTED}`);
+    return vitestCommand(script, resultsFile, findVitest(dir), only);
   },
 
   parse(resultsFile) {
