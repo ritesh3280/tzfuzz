@@ -1,92 +1,27 @@
 {
   "seed": 20261203,
-  "mutantsPerRepo": 25,
+  "screenCap": 150,
+  "survivorsPerRepo": 15,
   "repos": [
-    {
-      "name": "cron-schedule",
-      "kind": "library",
-      "repo": "P4sca1/cron-schedule",
-      "sha": "4108e21bc50e75368a5a89f4256160bed8130e85",
-      "subdir": ".",
-      "testScript": "vitest run"
-    },
-    {
-      "name": "date-and-time",
-      "kind": "library",
-      "repo": "knowledgecode/date-and-time",
-      "sha": "9d99579e2e9c4e16024f992f4a546fc695d8679e",
-      "subdir": ".",
-      "testScript": null
-    },
-    {
-      "name": "jewish-date",
-      "kind": "library",
-      "repo": "Shmulik-Kravitz/jewish-date",
-      "sha": "92fe2febaf6397f3f2abf3654323a3ee949b8a3d",
-      "subdir": ".",
-      "testScript": "vitest run --config ./config/vitest/vitest.config.ts"
-    },
-    {
-      "name": "documenso-lib",
-      "kind": "product",
-      "repo": "documenso/documenso",
-      "sha": "c1ab97e729916bab8794be59ac16c0e0598ae0a8",
-      "subdir": "packages/lib",
-      "testScript": null
-    },
-    {
-      "name": "openstatus-status-page",
-      "kind": "product",
-      "repo": "openstatusHQ/openstatus",
-      "sha": "c689311a632f7820d8b57cba34db192e3b569abb",
-      "subdir": "apps/status-page",
-      "testScript": null
-    },
-    {
-      "name": "karakeep-workers",
-      "kind": "product",
-      "repo": "karakeep-app/karakeep",
-      "sha": "9a10b1b00679930ba337aa46c68501bebfafa3c3",
-      "subdir": "apps/workers",
-      "testScript": null
-    }
+    { "name": "cron-schedule", "kind": "library", "repo": "P4sca1/cron-schedule", "sha": "4108e21bc50e75368a5a89f4256160bed8130e85", "subdir": ".", "testScript": "vitest run" },
+    { "name": "date-light", "kind": "library", "repo": "flyingsquirrel0419/date-light", "sha": "fd02893ba9246f330670f4e2017b2c2ded816a2a", "subdir": ".", "testScript": null },
+    { "name": "croner", "kind": "library", "repo": "hexagon/croner", "sha": "3a7d002c080cf104cbb943b23056c335a7d7e5d1", "subdir": ".", "testScript": "node --import tsx --test test/*.test.ts" },
+    { "name": "documenso-lib", "kind": "product", "repo": "documenso/documenso", "sha": "c1ab97e729916bab8794be59ac16c0e0598ae0a8", "subdir": "packages/lib", "testScript": null },
+    { "name": "openstatus-status-page", "kind": "product", "repo": "openstatusHQ/openstatus", "sha": "c689311a632f7820d8b57cba34db192e3b569abb", "subdir": "apps/status-page", "testScript": null },
+    { "name": "rallly-web", "kind": "product", "repo": "lukevella/rallly", "sha": "2ccb1a9287d30380e4247699049b6802bf9959df", "subdir": "apps/web", "testScript": "vitest run" },
+    { "name": "hourmint", "kind": "product", "repo": "abdurrahmanriyad/hourmint", "sha": "594c0ffba6cd9fba79e87dec43a8dd9efa7a9252", "subdir": ".", "testScript": null },
+    { "name": "event-calendar", "kind": "product", "repo": "Cro96km/event-calendar", "sha": "324fe81ce2db7d1cebeb30e857f45ca5a9165485", "subdir": ".", "testScript": null },
+    { "name": "pi-loop", "kind": "product", "repo": "ArtemisAI/pi-loop", "sha": "9c72768c69934d811aaa8dea998a3c72e4ab5cb4", "subdir": ".", "testScript": "vitest run tests/unit" }
   ],
   "excluded": [
-    {
-      "name": "timeago.js",
-      "kind": "library",
-      "repo": "hustcc/timeago.js",
-      "sha": "b8b322e8913eb162a05d39d5c72a8e29b1ad3aaa",
-      "subdir": ".",
-      "testScript": "vitest run",
-      "reason": "no local-date sites in src"
-    },
-    {
-      "name": "qrono",
-      "kind": "library",
-      "repo": "urin/qrono",
-      "sha": "d297ff0a35081399d89ded3113b8cc1b35d66d50",
-      "subdir": ".",
-      "testScript": null,
-      "reason": "vitest.setup.js and spec pin TZ for every test"
-    },
-    {
-      "name": "nestjs-schedule",
-      "kind": "product",
-      "repo": "nestjs/schedule",
-      "sha": "3483dff4d2758b3d69c336a6606ac81fa4aa6989",
-      "subdir": ".",
-      "testScript": "vitest run",
-      "reason": "no local-date sites in src"
-    },
-    {
-      "name": "vorsteh-queue",
-      "kind": "product",
-      "repo": "noxify/vorsteh-queue",
-      "sha": "be5c80dd96d338de7cd14f50079383d7901649f9",
-      "subdir": ".",
-      "testScript": null,
-      "reason": "1 site in src"
-    }
+    { "repo": "knowledgecode/date-and-time", "reason": "18 of 23 test files set TZ" },
+    { "repo": "urin/qrono", "reason": "global test setup sets TZ" },
+    { "repo": "Shmulik-Kravitz/jewish-date", "reason": "5 sites" },
+    { "repo": "hustcc/timeago.js", "reason": "no sites" },
+    { "repo": "nestjs/schedule", "reason": "no sites" },
+    { "repo": "noxify/vorsteh-queue", "reason": "1 site" },
+    { "repo": "karakeep-app/karakeep apps/workers", "reason": "2 sites" },
+    { "repo": "jackships/spaced-repetition-lite", "reason": "6 sites" },
+    { "repo": "AjaneeI/midnight-reminder-pi-extension", "reason": "4 sites" }
   ]
 }
