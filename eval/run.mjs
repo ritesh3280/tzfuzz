@@ -1,342 +1,424 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { OPERATORS, applySite, findSites } from './operators.mjs';
-import { FAKE_INSTANTS, MATRIX_ZONES, indexRows, killOfRow, readJsonl, rowKey } from './shared.mjs';
+import { HOME_ZONE, MATRIX_METHODS, METHOD_NAMES, newFailures, readJsonl, rowKey, seededRandom, shuffled } from './shared.mjs';
 
 const evalDir = path.dirname(fileURLToPath(import.meta.url));
 const tzfuzzRoot = path.resolve(evalDir, '..');
 const tzfuzzCli = path.join(tzfuzzRoot, 'dist', 'cli.js');
-const MUTANTS_DIRECTORY = path.join(evalDir, 'mutants');
-const corpus =JSON.parse(readFileSync(path.join(evalDir, 'corpus.json'), 'utf8'));
+const oneRun = path.join(evalDir, 'one-run.mjs');
+const mutantsDirectory = path.join(evalDir, 'mutants');
+const corpus = JSON.parse(readFileSync(path.join(evalDir, 'corpus.json'), 'utf8'));
 
-const CRASH_MESSAGE = /is not a function|is not defined|Cannot read propert|SyntaxError|Unexpected token/;
+const CONCURRENCY = 2;
+const CONFIRMATION_ATTEMPTS = 3;
+const PROBE = 'throw new Error("eval-probe");\n';
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts']);
-const SKIPPED_DIRECTORIES = new Set(['node_modules', 'dist', 'build', 'coverage', '.git', '.next', '.turbo', '.tzfuzz', '__tests__', '__mocks__', 'test', 'tests', 'e2e', 'fixtures', 'mocks', 'stories']);
-const TEST_FILE = /(\.|-)(test|spec|stories|bench|d)\.[cm]?[jt]sx?$|\.config\.[cm]?[jt]s$/;
+const SKIPPED_DIRECTORIES = new Set(
+  'node_modules dist build out coverage __tests__ __mocks__ test tests e2e fixtures mocks stories scripts docs examples example bench benchmarks public demo playground'.split(' '),
+);
+const TEST_OR_CONFIG_FILE = /(\.|-)(test|spec|stories|bench|d)\.[cm]?[jt]sx?$|\.config\.[cm]?[jt]s$/;
+const ZONE_PINNING = /env\.TZ\s*(\?\?|\|\|)?=|\bTZ=|stubEnv\(\s*['"]TZ/;
 
 function parseArguments(argv) {
   const [command, ...rest] = argv;
-  const options = { command };
+  const options = {};
   for (let index = 0; index < rest.length; index += 2) options[rest[index].replace(/^--/, '')] = rest[index + 1];
   return {
     command,
     work: path.resolve(options.work ?? path.join(evalDir, 'work')),
     results: path.resolve(options.results ?? path.join(evalDir, 'results')),
-    repos: options.repos ? options.repos.split(',') : corpus.repos.map((entry) => entry.name),
-    limit: options.limit ? Number(options.limit) : Infinity,
-    methods: options.methods ? options.methods.split(',') : ['plain', 'zone', 'faketime', 'tzfuzz-quick', 'tzfuzz-standard'],
-    cap: options.cap ? Number(options.cap) : corpus.mutantsPerRepo,
+    repos: corpus.repos.filter((entry) => !options.repos || options.repos.split(',').includes(entry.name)),
+    limit: options.limit ? Number(options.limit) : undefined,
+    methods: options.methods ? options.methods.split(',') : METHOD_NAMES,
   };
 }
 
-function exec(command, args, cwd, extraEnv = {}) {
-  const outcome = spawnSync(command, args, { cwd, encoding: 'utf8', env: { ...process.env, ...extraEnv }, maxBuffer: 64 * 1024 * 1024 });
+function exec(command, args, cwd) {
+  const outcome = spawnSync(command, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (outcome.status !== 0) throw new Error(`${command} ${args.join(' ')} failed in ${cwd}: ${outcome.stderr || outcome.error}`);
   return outcome.stdout;
 }
 
-const projectDir = (work, entry) => path.join(work, entry.name, entry.subdir);
-const cloneDir = (work, entry) => path.join(work, entry.name);
+const cloneDirectory = (work, entry) => path.join(work, entry.name);
+const projectDirectory = (work, entry) => path.join(work, entry.name, entry.subdir);
 
-function installCommand(dir) {
-  const manager = existsSync(path.join(dir, 'package.json')) ? JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).packageManager : undefined;
+function clone(work, entry) {
+  const directory = cloneDirectory(work, entry);
+  if (!existsSync(path.join(directory, '.git'))) {
+    mkdirSync(directory, { recursive: true });
+    exec('git', ['init', '-q'], directory);
+    exec('git', ['remote', 'add', 'origin', `https://github.com/${entry.repo}.git`], directory);
+    exec('git', ['fetch', '-q', '--depth', '1', 'origin', entry.sha], directory);
+    exec('git', ['checkout', '-q', 'FETCH_HEAD'], directory);
+  }
+  console.log(`cloned ${entry.name} at ${entry.sha}`);
+}
+
+function installCommand(directory) {
+  const manifestFile = path.join(directory, 'package.json');
+  const manager = existsSync(manifestFile) ? JSON.parse(readFileSync(manifestFile, 'utf8')).packageManager : undefined;
   const pnpmVersion = manager?.startsWith('pnpm@') ? manager.slice(5).split('+')[0] : 'latest';
-  if (existsSync(path.join(dir, 'pnpm-lock.yaml'))) return ['npx', ['-y', `pnpm@${pnpmVersion}`, 'install', '--frozen-lockfile']];
-  if (existsSync(path.join(dir, 'package-lock.json'))) return ['npm', ['ci', '--no-audit', '--no-fund']];
-  if (existsSync(path.join(dir, 'yarn.lock'))) return ['npx', ['-y', 'yarn@1', 'install', '--frozen-lockfile']];
+  if (existsSync(path.join(directory, 'pnpm-lock.yaml'))) return ['npx', ['-y', `pnpm@${pnpmVersion}`, 'install', '--frozen-lockfile']];
+  if (existsSync(path.join(directory, 'package-lock.json'))) return ['npm', ['ci', '--no-audit', '--no-fund']];
+  if (existsSync(path.join(directory, 'yarn.lock'))) return ['npx', ['-y', 'yarn@1', 'install', '--frozen-lockfile']];
   return ['npm', ['install', '--no-audit', '--no-fund']];
 }
 
 function prepare(work, entry) {
-  const dir = cloneDir(work, entry);
-  if (!existsSync(path.join(dir, '.git'))) {
-    mkdirSync(dir, { recursive: true });
-    exec('git', ['init', '-q'], dir);
-    exec('git', ['remote', 'add', 'origin', `https://github.com/${entry.repo}.git`], dir);
-    exec('git', ['fetch', '-q', '--depth', '1', 'origin', entry.sha], dir);
-    exec('git', ['checkout', '-q', 'FETCH_HEAD'], dir);
-    const [command, args] = installCommand(dir);
-    exec(command, args, dir);
-  }
+  clone(work, entry);
+  const [command, args] = installCommand(cloneDirectory(work, entry));
+  exec(command, args, cloneDirectory(work, entry));
   if (entry.testScript) {
-    const packageFile = path.join(projectDir(work, entry), 'package.json');
-    const manifest = JSON.parse(readFileSync(packageFile, 'utf8'));
+    const manifestFile = path.join(projectDirectory(work, entry), 'package.json');
+    const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
     manifest.scripts = { ...manifest.scripts, test: entry.testScript };
-    writeFileSync(packageFile, `${JSON.stringify(manifest, null, 2)}\n`);
+    writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
   }
-  console.log(`prepared ${entry.name} at ${exec('git', ['rev-parse', 'HEAD'], dir).trim()}`);
+  console.log(`installed ${entry.name}`);
 }
 
-function sourceRoots(root) {
-  const conventional = ['src', 'lib'].map((name) => path.join(root, name)).filter((candidate) => existsSync(candidate));
-  return conventional.length > 0 ? conventional : [root];
-}
-
-function* sourceFiles(root, directory = root) {
+function* filesUnder(directory, skipped) {
   for (const item of readdirSync(directory, { withFileTypes: true })) {
-    if (item.isDirectory() && !SKIPPED_DIRECTORIES.has(item.name) && !item.name.startsWith('.')) yield* sourceFiles(root, path.join(directory, item.name));
-    else if (item.isFile() && SOURCE_EXTENSIONS.has(path.extname(item.name)) && !TEST_FILE.test(item.name)) yield path.join(directory, item.name);
+    const full = path.join(directory, item.name);
+    if (item.isDirectory() && !skipped.has(item.name) && !item.name.startsWith('.')) yield* filesUnder(full, skipped);
+    else if (item.isFile()) yield full;
   }
+}
+
+function sourceFiles(root, entry) {
+  const named = entry.sourceDirs ?? ['src', 'lib'].filter((name) => existsSync(path.join(root, name)));
+  const roots = named.length > 0 ? named.map((name) => path.join(root, name)) : [root];
+  return roots
+    .flatMap((sourceRoot) => [...filesUnder(sourceRoot, SKIPPED_DIRECTORIES)])
+    .filter((file) => SOURCE_EXTENSIONS.has(path.extname(file)) && !TEST_OR_CONFIG_FILE.test(path.basename(file)))
+    .sort();
+}
+
+function testFilesPinningZone(root) {
+  return [...filesUnder(root, new Set(['node_modules', 'dist', 'build']))]
+    .filter((file) => /(\.(test|spec)|setup[^/]*|\.config)\.[cm]?[jt]sx?$|package\.json$/.test(file))
+    .filter((file) => ZONE_PINNING.test(readFileSync(file, 'utf8')))
+    .map((file) => path.relative(root, file).split(path.sep).join('/'));
 }
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 
-function seededRandom(seed) {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function shuffled(items, random) {
-  const copy = [...items];
-  for (let index = copy.length - 1; index > 0; index -= 1) {
-    const other = Math.floor(random() * (index + 1));
-    [copy[index], copy[other]] = [copy[other], copy[index]];
-  }
-  return copy;
-}
-
-function roundRobinByOperator(sites, cap, random) {
+function roundRobinByOperator(sites, random) {
   const queues = OPERATORS.map((operator) => shuffled(sites.filter((site) => site.operator === operator.id), random));
-  const chosen = [];
-  while (chosen.length < cap && queues.some((queue) => queue.length > 0)) {
-    for (const queue of queues) if (queue.length > 0 && chosen.length < cap) chosen.push(queue.shift());
+  const ordered = [];
+  while (queues.some((queue) => queue.length > 0)) {
+    for (const queue of queues) if (queue.length > 0) ordered.push(queue.shift());
   }
-  return chosen;
+  return ordered;
 }
 
-function* allFiles(directory) {
-  for (const item of readdirSync(directory, { withFileTypes: true })) {
-    if (item.isDirectory() && !['node_modules', '.git', 'dist', 'build', '.tzfuzz'].includes(item.name)) yield* allFiles(path.join(directory, item.name));
-    else if (item.isFile()) yield path.join(directory, item.name);
-  }
-}
-
-function zonePinning(root) {
-  const candidates = [...allFiles(root)].filter((file) => /(\.(test|spec)|setup[^/]*)\.[cm]?[jt]sx?$/.test(file));
-  const pinning = candidates.filter((file) => /env\.TZ\b|\bTZ=|stubEnv\(\s*['"]TZ/.test(readFileSync(file, 'utf8')));
-  return { testAndSetupFiles: candidates.length, pinningTz: pinning.map((file) => path.relative(root, file).split(path.sep).join('/')) };
-}
-
-function lineOf(source, offset) {
-  return source.slice(0, offset).split('\n').length;
-}
-
-function findMutants(work, entry, cap) {
-  const root = projectDir(work, entry);
-  const sites = [];
-  const siteCounts = Object.fromEntries(OPERATORS.map((operator) => [operator.id, 0]));
-  for (const file of sourceRoots(root).flatMap((sourceRoot) => [...sourceFiles(sourceRoot)])) {
+function findMutants(work, entry) {
+  const root = projectDirectory(work, entry);
+  const sites = sourceFiles(root, entry).flatMap((file) => {
     const source = readFileSync(file, 'utf8');
     const relative = path.relative(root, file).split(path.sep).join('/');
-    for (const site of findSites(source)) {
-      siteCounts[site.operator] += 1;
-      sites.push({ ...site, file: relative, line: lineOf(source, site.start), fileHash: sha256(source), original: source.slice(site.start, site.end) });
-    }
-  }
-  const random = seededRandom(corpus.seed ^ Number.parseInt(sha256(entry.name).slice(0, 8), 16));
-  const mutants = roundRobinByOperator(sites, cap, random).map((site, index) => ({ id: `${entry.name}#${index + 1}`, repo: entry.name, ...site }));
-  return { siteCounts, totalSites: sites.length, zonePinning: zonePinning(root), mutants };
-}
-
-function sitesCommand(options) {
-  mkdirSync(MUTANTS_DIRECTORY, { recursive: true });
-  for (const entry of corpus.repos.filter((candidate) => options.repos.includes(candidate.name))) {
-    const found = findMutants(options.work, entry, options.cap);
-    writeFileSync(path.join(MUTANTS_DIRECTORY, `${entry.name}.json`), `${JSON.stringify({ repo: entry.name, sha: entry.sha, ...found }, null, 2)}\n`);
-    console.log(entry.name, found.totalSites, 'sites', JSON.stringify(found.siteCounts), `${found.mutants.length} sampled`);
-  }
-}
-
-function plainRunner() {
-  return import(pathToFileURL(path.join(tzfuzzRoot, 'dist', 'index.js')).href);
-}
-
-function withEnvironment(changes, action) {
-  const saved = Object.fromEntries(Object.keys(changes).map((name) => [name, process.env[name]]));
-  for (const [name, value] of Object.entries(changes)) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-  return action().finally(() => {
-    for (const [name, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
+    return findSites(source).map((site) => ({
+      ...site,
+      file: relative,
+      line: source.slice(0, site.start).split('\n').length,
+      fileHash: sha256(source),
+      original: source.slice(site.start, site.end),
+    }));
   });
-}
-
-async function plainRow({ tzfuzz, dir, adapter, row, environment, timeoutMs }) {
-  const run = await withEnvironment(environment, () => tzfuzz.runScenario(dir, adapter, null, { timeoutMs }));
-  const failed = run.tests.filter((test) => test.status === 'failed');
+  const random = seededRandom(corpus.seed ^ Number.parseInt(sha256(entry.name).slice(0, 8), 16));
   return {
-    method: row,
-    status: run.status,
-    error: run.error?.slice(0, 300),
-    total: run.tests.length,
-    failed: failed.map((test) => test.id),
-    samples: failed.slice(0, 3).map((test) => ({ id: test.id, message: (test.message ?? '').slice(0, 300) })),
-    durationMs: run.durationMs,
+    siteCounts: Object.fromEntries(OPERATORS.map(({ id }) => [id, sites.filter((site) => site.operator === id).length])),
+    totalSites: sites.length,
+    filesWithSites: new Set(sites.map((site) => site.file)).size,
+    testFilesPinningZone: testFilesPinningZone(root),
+    mutants: roundRobinByOperator(sites, random).map((site, index) => ({ id: `${entry.name}#${index + 1}`, ...site })),
   };
 }
 
-function tzfuzzRow({ dir, preset, timeoutMs }) {
-  rmSync(path.join(dir, '.tzfuzz'), { recursive: true, force: true });
-  const started = Date.now();
+function sites(options, entry) {
+  mkdirSync(mutantsDirectory, { recursive: true });
+  const found = findMutants(options.work, entry);
+  writeFileSync(path.join(mutantsDirectory, `${entry.name}.json`), `${JSON.stringify({ repo: entry.name, sha: entry.sha, ...found }, null, 2)}\n`);
+  console.log(`${entry.name}: ${found.totalSites} sites in ${found.filesWithSites} files, ${found.testFilesPinningZone.length} files pin TZ`);
+}
+
+const readMutants = (entry) => JSON.parse(readFileSync(path.join(mutantsDirectory, `${entry.name}.json`), 'utf8')).mutants;
+
+const withoutZone = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'TZ'));
+
+function capture(command, args, { environment, timeoutMs }) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [tzfuzzCli, dir, '--preset', preset, '--no-shrink', '--concurrency', '2'], {
-      env: Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'TZ')),
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const started = Date.now();
+    const child = spawn(command, args, { env: { ...withoutZone(), TZ: HOME_ZONE, ...environment }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
-    child.stdout.on('data', (chunk) => (output = (output + chunk).slice(-8000)));
-    child.stderr.on('data', (chunk) => (output = (output + chunk).slice(-8000)));
+    const keep = (chunk) => (output = (output + chunk).slice(-4_000_000));
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
     const timer = setTimeout(() => process.kill(-child.pid, 'SIGKILL'), timeoutMs);
     child.on('close', (exitCode) => {
       clearTimeout(timer);
-      const durationMs = Date.now() - started;
-      const reportFile = path.join(dir, '.tzfuzz', 'report.json');
-      const method = `tzfuzz-${preset}`;
-      if (!existsSync(reportFile)) {
-        resolve({ method, status: 'error', error: `exit ${exitCode}: ${output.slice(-300)}`, failed: [], lowConfidence: [], durationMs });
-        return;
-      }
-      const { sweep } = JSON.parse(readFileSync(reportFile, 'utf8'));
-      const failures = Object.values(sweep.failuresByTestId);
-      const confirmed = failures.filter((failure) => failure.scenariosInOrder.some((entry) => entry.confirmation === 'confirmed'));
-      resolve({
-        method,
-        status: 'ok',
-        exitCode,
-        compared: sweep.baseline.comparable,
-        excluded: sweep.baseline.excluded.length,
-        failed: confirmed.map((failure) => failure.test.id),
-        lowConfidence: failures.filter((failure) => !confirmed.includes(failure)).map((failure) => failure.test.id),
-        samples: confirmed.slice(0, 3).map((failure) => ({ id: failure.test.id, scenarios: failure.scenariosInOrder.slice(0, 4).map((entry) => entry.scenario.id) })),
-        runs: sweep.stats.runs,
-        durationMs,
-      });
+      resolve({ exitCode, output, wallMs: Date.now() - started });
     });
   });
 }
 
-function restoreFile(dir, mutant, original) {
-  writeFileSync(path.join(dir, mutant.file), original);
+async function runSuite(directory, environment, timeoutMs) {
+  const { output, wallMs, exitCode } = await capture(process.execPath, [oneRun, directory, String(timeoutMs)], { environment, timeoutMs: timeoutMs + 30_000 });
+  const line = output.split('\n').findLast((candidate) => candidate.startsWith('eval-run:'));
+  if (line) return JSON.parse(line.slice('eval-run:'.length));
+  return { status: 'error', error: `exit ${exitCode}: ${output.slice(-300)}`, total: 0, failed: ['(the run crashed or timed out)'], messages: [], durationMs: wallMs };
 }
 
-function crashed(row, controlRow) {
-  const verdict = killOfRow(row, controlRow);
-  const knownFailing = new Set(controlRow.failed);
-  const fresh = row.samples.filter((sample) => !knownFailing.has(sample.id));
-  return verdict.killed && fresh.length > 0 && fresh.every((sample) => CRASH_MESSAGE.test(sample.message ?? ''));
-}
-
-async function runCommand(options) {
-  const tzfuzz = await plainRunner();
-  mkdirSync(options.results, { recursive: true });
-  const faketimeLibrary = process.env.FAKETIME_LIB;
-  for (const entry of corpus.repos.filter((candidate) => options.repos.includes(candidate.name))) {
-    const dir = projectDir(options.work, entry);
-    const outputFile = path.join(options.results, `${entry.name}.jsonl`);
-    const done = indexRows(readJsonl(outputFile));
-    const mutantsFile = JSON.parse(readFileSync(path.join(MUTANTS_DIRECTORY, `${entry.name}.json`), 'utf8'));
-    const mutants = mutantsFile.mutants.slice(0, options.limit);
-    const adapter = tzfuzz.detectAdapter(dir);
-    const record = (mutant, row) => {
-      const complete = { repo: entry.name, mutant, ...row };
-      appendFileSync(outputFile, `${JSON.stringify(complete)}\n`);
-      done.set(rowKey(complete), complete);
-      console.log(`${entry.name} ${mutant} ${row.method} ${row.status} failed=${row.failed?.length ?? '-'} ${Math.round((row.durationMs ?? 0) / 1000)}s`);
-      return complete;
-    };
-    const has = (mutant, method) => done.get(`${entry.name}|${mutant}|${method}`);
-    const timeoutMs = 120_000;
-
-    const stages = [
-      ...(options.methods.includes('plain') ? [{ row: 'plain', environment: {} }] : []),
-      ...(options.methods.includes('zone') ? MATRIX_ZONES.map((zone) => ({ row: `zone:${zone}`, environment: { TZ: zone } })) : []),
-      ...(options.methods.includes('faketime') && faketimeLibrary
-        ? MATRIX_ZONES.flatMap((zone) =>
-            FAKE_INSTANTS.map((instant) => ({
-              row: `faketime:${zone}@${instant}`,
-              environment: { TZ: zone, LD_PRELOAD: faketimeLibrary, FAKETIME: `@${instant}`, FAKETIME_DONT_RESET: '1' },
-            })),
-          )
-        : []),
-    ];
-    const presets = ['quick', 'standard'].filter((preset) => options.methods.includes(`tzfuzz-${preset}`));
-
-    const runMutant = async (mutantId) => {
-      for (const stage of stages) {
-        if (has(mutantId, stage.row)) continue;
-        const row = await plainRow({ tzfuzz, dir, adapter, row: stage.row, environment: stage.environment, timeoutMs });
-        record(mutantId, row);
-        if (mutantId !== 'control' && stage.row === 'zone:UTC') {
-          const control = has('control', 'zone:UTC');
-          if (control && crashed(row, control) && !has(mutantId, 'screen')) {
-            record(mutantId, { method: 'screen', status: 'ok', invalid: true, reason: 'crash under UTC', failed: [], durationMs: 0 });
-            return;
-          }
-        }
-      }
-      const hung = stages.some((stage) => has(mutantId, stage.row)?.error?.startsWith('timed out'));
-      for (const preset of presets) {
-        if (has(mutantId, `tzfuzz-${preset}`)) continue;
-        if (hung) {
-          record(mutantId, { method: `tzfuzz-${preset}`, status: 'skipped', reason: 'a plain run timed out', failed: [], durationMs: 0 });
-          continue;
-        }
-        const controlRow = has('control', `tzfuzz-${preset}`);
-        const budget = Math.max(600_000, 6 * (controlRow?.durationMs ?? 0));
-        record(mutantId, await tzfuzzRow({ dir, preset, timeoutMs: budget }));
-      }
-    };
-
-    for (const mutant of mutantsFile.mutants) restoreIfDirty(dir, mutant);
-    await runMutant('control');
-    for (const mutant of mutants) {
-      if (has(mutant.id, 'screen')?.invalid) continue;
-      const file = path.join(dir, mutant.file);
-      const original = readFileSync(file, 'utf8');
-      if (sha256(original) !== mutant.fileHash) throw new Error(`${mutant.file} no longer matches the recorded hash`);
-      writeFileSync(file, applySite(original, mutant));
-      try {
-        await runMutant(mutant.id);
-      } finally {
-        restoreFile(dir, mutant, original);
-      }
+async function inParallel(items, work) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await work(items[index]);
     }
-  }
+  };
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  return results;
 }
 
-function restoreIfDirty(dir, mutant) {
-  const file = path.join(dir, mutant.file);
+async function runConfigs(directory, configs, timeoutMs) {
+  const started = Date.now();
+  const runs = await inParallel(configs, (config) => runSuite(directory, config.environment, timeoutMs));
+  return {
+    failed: runs.flatMap((run, index) => run.failed.map((id) => `${configs[index].key}|${id}`)),
+    errors: runs.flatMap((run, index) => (run.status === 'ok' ? [] : [`${configs[index].key}: ${run.error}`])),
+    messages: runs.flatMap((run) => run.messages).slice(0, 3),
+    suiteRuns: runs.length,
+    wallMs: Date.now() - started,
+  };
+}
+
+async function confirm(directory, configs, fresh, timeoutMs) {
+  const started = Date.now();
+  const keys = [...new Set(fresh.map((id) => id.slice(0, id.indexOf('|'))))].slice(0, CONFIRMATION_ATTEMPTS);
+  let suiteRuns = 0;
+  for (const key of keys) {
+    const rerun = await runConfigs(directory, [configs.find((config) => config.key === key)], timeoutMs);
+    suiteRuns += 1;
+    if (rerun.failed.some((id) => fresh.includes(id))) return { killed: true, suiteRuns, wallMs: Date.now() - started };
+  }
+  return { killed: false, suiteRuns, wallMs: Date.now() - started };
+}
+
+async function matrixControl(directory, configs, timeoutMs) {
+  const first = await runConfigs(directory, configs, timeoutMs);
+  const second = await runConfigs(directory, configs, timeoutMs);
+  return {
+    status: 'ok',
+    failed: [...new Set([...first.failed, ...second.failed])],
+    errors: [...first.errors, ...second.errors],
+    suiteRuns: first.suiteRuns + second.suiteRuns,
+    wallMs: first.wallMs + second.wallMs,
+  };
+}
+
+async function matrixMutant(directory, configs, control, timeoutMs) {
+  const batch = await runConfigs(directory, configs, timeoutMs);
+  const fresh = newFailures(batch.failed, control.failed);
+  const verdict = fresh.length > 0 ? await confirm(directory, configs, fresh, timeoutMs) : { killed: false, suiteRuns: 0, wallMs: 0 };
+  return {
+    status: 'ok',
+    killed: verdict.killed,
+    flaky: fresh.length > 0 && !verdict.killed,
+    newFailures: fresh.slice(0, 10),
+    messages: batch.messages,
+    errors: batch.errors,
+    suiteRuns: batch.suiteRuns + verdict.suiteRuns,
+    wallMs: batch.wallMs + verdict.wallMs,
+  };
+}
+
+async function tzfuzzRun(directory, preset, timeoutMs) {
+  rmSync(path.join(directory, '.tzfuzz'), { recursive: true, force: true });
+  const { exitCode, output, wallMs } = await capture(
+    process.execPath,
+    [tzfuzzCli, directory, '--preset', preset, '--no-shrink', '--concurrency', String(CONCURRENCY)],
+    { environment: {}, timeoutMs },
+  );
+  const reportFile = path.join(directory, '.tzfuzz', 'report.json');
+  if (!existsSync(reportFile)) return { status: 'refused', error: `exit ${exitCode}: ${output.slice(-300)}`, failed: [], suiteRuns: 0, wallMs };
+  const { sweep } = JSON.parse(readFileSync(reportFile, 'utf8'));
+  const confirmed = sweep.failuresByTestId.filter((failure) => failure.scenariosInOrder.some((entry) => entry.confirmation === 'confirmed'));
+  return {
+    status: 'ok',
+    failed: [...confirmed.map((failure) => failure.test.id), ...(sweep.zoneCrashes ?? []).map((crash) => `${crash.zone}|(every run crashed)`)],
+    lowConfidence: sweep.failuresByTestId.filter((failure) => !confirmed.includes(failure)).map((failure) => failure.test.id),
+    scenarios: confirmed.slice(0, 3).map((failure) => failure.scenariosInOrder.slice(0, 4).map((entry) => entry.scenario.id)),
+    excluded: sweep.baseline.excluded.length,
+    suiteRuns: sweep.stats.runs,
+    wallMs,
+  };
+}
+
+function rowStore(file) {
+  const done = new Map(readJsonl(file).map((row) => [rowKey(row), row]));
+  return {
+    get: (mutant, method) => done.get(`${mutant}|${method}`),
+    add(row) {
+      appendFileSync(file, `${JSON.stringify(row)}\n`);
+      done.set(rowKey(row), row);
+      console.log(`${row.mutant} ${row.method} ${row.killed ?? row.status ?? ''} runs=${row.suiteRuns ?? 0} ${Math.round((row.wallMs ?? 0) / 1000)}s`);
+      return row;
+    },
+  };
+}
+
+function restore(work, entry, mutant) {
+  const file = path.join(projectDirectory(work, entry), mutant.file);
   if (sha256(readFileSync(file, 'utf8')) === mutant.fileHash) return;
-  const root = exec('git', ['rev-parse', '--show-toplevel'], dir).trim();
+  const root = cloneDirectory(work, entry);
   exec('git', ['checkout', '--', path.relative(root, file)], root);
   if (sha256(readFileSync(file, 'utf8')) !== mutant.fileHash) throw new Error(`${mutant.file} differs from the recorded hash after a restore`);
 }
 
-async function main() {
-  const options = parseArguments(process.argv.slice(2));
-  if (options.command === 'prepare') {
-    for (const entry of corpus.repos.filter((candidate) => options.repos.includes(candidate.name))) prepare(options.work, entry);
-  } else if (options.command === 'sites') {
-    sitesCommand(options);
-  } else if (options.command === 'run') {
-    await runCommand(options);
-  } else {
-    console.error('usage: node eval/run.mjs prepare|sites|run [--work dir] [--results dir] [--repos a,b] [--limit n] [--methods plain,zone,faketime,tzfuzz-quick,tzfuzz-standard] [--cap n]');
-    process.exit(2);
+async function withSource(file, replacement, action) {
+  const original = readFileSync(file, 'utf8');
+  writeFileSync(file, replacement(original));
+  try {
+    return await action();
+  } finally {
+    writeFileSync(file, original);
   }
 }
 
-main();
+function recordRunInformation(results) {
+  mkdirSync(results, { recursive: true });
+  const information = {
+    tzfuzzCommit: process.env.TZFUZZ_COMMIT ?? exec('git', ['rev-parse', 'HEAD'], tzfuzzRoot).trim(),
+    node: process.version,
+    tzdata: process.versions.tz,
+    platform: `${process.platform} ${process.arch}`,
+    homeZone: HOME_ZONE,
+    startedAt: new Date().toISOString(),
+  };
+  appendFileSync(path.join(results, 'run-information.jsonl'), `${JSON.stringify(information)}\n`);
+}
+
+const TIMEOUT_FLOOR_MS = 60_000;
+
+async function qualify(options, entry) {
+  const directory = projectDirectory(options.work, entry);
+  const mutants = readMutants(entry);
+  for (const mutant of mutants) restore(options.work, entry, mutant);
+  const plain = [];
+  for (let attempt = 0; attempt < 3; attempt += 1) plain.push(await runSuite(directory, {}, 10 * TIMEOUT_FLOOR_MS));
+  const alreadyFailing = new Set(plain.flatMap((run) => run.failed));
+  const exercisedFiles = [];
+  const files = [...new Set(mutants.map((mutant) => mutant.file))];
+  for (const file of files) {
+    const probed = await withSource(path.join(directory, file), (source) => PROBE + source, () => runSuite(directory, {}, TIMEOUT_FLOOR_MS));
+    if (newFailures(probed.failed, [...alreadyFailing]).length > 0 || probed.status !== 'ok') exercisedFiles.push(file);
+  }
+  const report = {
+    repo: entry.name,
+    plainMs: plain.map((run) => run.durationMs),
+    tests: plain[0].total,
+    failing: [...alreadyFailing],
+    exercisedFiles,
+    unexercisedFiles: files.filter((file) => !exercisedFiles.includes(file)),
+    exercisedSites: mutants.filter((mutant) => exercisedFiles.includes(mutant.file)).length,
+  };
+  writeFileSync(path.join(options.results, `${entry.name}.qualify.json`), `${JSON.stringify(report, null, 2)}\n`);
+  console.log(`${entry.name}: plain ${report.plainMs.join('/')} ms, ${report.failing.length} failing, ${report.exercisedSites} of ${mutants.length} sites in loaded files`);
+}
+
+const readQualification = (results, entry) => JSON.parse(readFileSync(path.join(results, `${entry.name}.qualify.json`), 'utf8'));
+
+const timeoutFor = ({ plainMs }) => Math.max(TIMEOUT_FLOOR_MS, 5 * Math.max(...plainMs));
+
+async function screen(options, entry) {
+  const directory = projectDirectory(options.work, entry);
+  const qualification = readQualification(options.results, entry);
+  const timeoutMs = timeoutFor(qualification);
+  const store = rowStore(path.join(options.results, `${entry.name}.screen.jsonl`));
+  const home = [{ key: HOME_ZONE, environment: {} }];
+  const mutants = readMutants(entry).filter((mutant) => qualification.exercisedFiles.includes(mutant.file));
+  for (const mutant of mutants) restore(options.work, entry, mutant);
+  const control = store.get('control', 'plain') ?? store.add({ mutant: 'control', method: 'plain', ...(await matrixControl(directory, home, timeoutMs)) });
+  for (const mutant of mutants.slice(0, options.limit ?? corpus.screenCap)) {
+    if (store.get(mutant.id, 'plain')) continue;
+    const row = await withSource(path.join(directory, mutant.file), (source) => applySite(source, mutant), () => matrixMutant(directory, home, control, timeoutMs));
+    store.add({ mutant: mutant.id, method: 'plain', ...row });
+  }
+}
+
+function faketimeLibrary(methods) {
+  if (!methods.includes('faketime24')) return undefined;
+  const library = process.env.FAKETIME_LIB;
+  if (!library || !existsSync(library)) throw new Error('faketime24 needs FAKETIME_LIB to point at libfaketime; leave it out of --methods to skip it');
+  for (const { key, environment } of MATRIX_METHODS.faketime24(library)) {
+    const expected = environment.FAKETIME.slice(1, 17);
+    const seen = spawnSync(process.execPath, ['-p', "new Date().toLocaleString('sv-SE')"], { env: { ...process.env, ...environment }, encoding: 'utf8', timeout: 30_000 }).stdout?.trim();
+    if (!seen?.startsWith(expected)) throw new Error(`libfaketime did not take effect for ${key}: Node saw ${seen}`);
+  }
+  return library;
+}
+
+async function compare(options, entry, library) {
+  const directory = projectDirectory(options.work, entry);
+  const timeoutMs = timeoutFor(readQualification(options.results, entry));
+  const screened = new Map(readJsonl(path.join(options.results, `${entry.name}.screen.jsonl`)).map((row) => [row.mutant, row]));
+  const survivors = readMutants(entry)
+    .filter((mutant) => screened.get(mutant.id)?.killed === false && !screened.get(mutant.id).flaky)
+    .slice(0, options.limit ?? corpus.survivorsPerRepo);
+  const store = rowStore(path.join(options.results, `${entry.name}.jsonl`));
+  for (const mutant of readMutants(entry)) restore(options.work, entry, mutant);
+
+  const runMethod = async (mutantId, method) => {
+    const control = store.get('control', method);
+    if (method.startsWith('tzfuzz')) {
+      const preset = method.slice('tzfuzz-'.length);
+      const budget = Math.max(15 * TIMEOUT_FLOOR_MS, 6 * (control?.wallMs ?? 0));
+      const row = await tzfuzzRun(directory, preset, budget);
+      if (!control) return row;
+      const fresh = newFailures(row.failed, control.failed);
+      return { ...row, killed: row.status === 'ok' && fresh.length > 0, newFailures: fresh.slice(0, 10) };
+    }
+    const configs = MATRIX_METHODS[method](library);
+    return control ? matrixMutant(directory, configs, control, timeoutMs) : matrixControl(directory, configs, timeoutMs);
+  };
+
+  const runAll = async (mutantId) => {
+    for (const method of options.methods) {
+      if (!store.get(mutantId, method)) store.add({ mutant: mutantId, method, ...(await runMethod(mutantId, method)) });
+    }
+  };
+
+  await runAll('control');
+  for (const mutant of survivors) {
+    await withSource(path.join(directory, mutant.file), (source) => applySite(source, mutant), () => runAll(mutant.id));
+  }
+}
+
+const COMMANDS = {
+  clone: (options, entry) => clone(options.work, entry),
+  prepare: (options, entry) => prepare(options.work, entry),
+  sites,
+  qualify,
+  screen,
+  run: compare,
+};
+
+async function main() {
+  const options = parseArguments(process.argv.slice(2));
+  const action = COMMANDS[options.command];
+  if (!action) {
+    console.error(`usage: node eval/run.mjs ${Object.keys(COMMANDS).join('|')} [--repos a,b] [--work dir] [--results dir] [--limit n] [--methods ${METHOD_NAMES.join(',')}]`);
+    process.exit(2);
+  }
+  const library = options.command === 'run' ? faketimeLibrary(options.methods) : undefined;
+  if (['qualify', 'screen', 'run'].includes(options.command)) recordRunInformation(options.results);
+  for (const entry of options.repos) await action(options, entry, library);
+}
+
+await main();

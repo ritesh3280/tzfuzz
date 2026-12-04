@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { killOfRow, mcnemarExactP, wilson } from './shared.mjs';
+import { FAKE_MOMENTS, MATRIX_METHODS, mcnemarExactP, newFailures, wilson } from './shared.mjs';
 
 test('wilson matches published values for 8 of 10', () => {
   const { low, high } = wilson(8, 10);
@@ -19,14 +19,22 @@ test('mcnemar exact p-value', () => {
   assert.equal(mcnemarExactP(0, 0), 1);
 });
 
-test('a kill needs a failure the control run did not already have', () => {
-  const control = { method: 'plain', status: 'ok', failed: ['a'] };
-  assert.equal(killOfRow({ method: 'plain', status: 'ok', failed: ['a'] }, control).killed, false);
-  assert.deepEqual(killOfRow({ method: 'plain', status: 'ok', failed: ['a', 'b'] }, control).newFailures, ['b']);
+test('only failures the control run did not already have are new', () => {
+  assert.deepEqual(newFailures(['UTC|a'], ['UTC|a']), []);
+  assert.deepEqual(newFailures(['UTC|a', 'Asia/Tokyo|a'], ['UTC|a']), ['Asia/Tokyo|a']);
 });
 
-test('a crashed plain run counts as detected but a refused tzfuzz run does not', () => {
-  const control = { status: 'ok', failed: [] };
-  assert.equal(killOfRow({ method: 'plain', status: 'error', failed: [] }, control).killed, true);
-  assert.equal(killOfRow({ method: 'tzfuzz-quick', status: 'error', failed: [] }, control).killed, false);
+test('the two 24-run baselines use as many runs as tzfuzz quick has scenarios, with no repeats', () => {
+  for (const name of ['matrix24', 'faketime24']) {
+    const keys = MATRIX_METHODS[name]('library').map((config) => config.key);
+    assert.equal(keys.length, 24);
+    assert.equal(new Set(keys).size, 24);
+  }
+});
+
+test('every chosen moment is a zone and a local time Intl accepts', () => {
+  for (const [zone, moment] of FAKE_MOMENTS) {
+    assert.doesNotThrow(() => new Intl.DateTimeFormat('en-US', { timeZone: zone }));
+    assert.match(moment, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  }
 });
