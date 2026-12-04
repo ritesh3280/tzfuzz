@@ -12,7 +12,9 @@
     "./clock": "./dist/clock/index.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "python",
+    "!**/__pycache__"
   ],
   "engines": {
     "node": ">=22.12"
@@ -33,6 +35,8 @@
     "testing",
     "vitest",
     "node-test",
+    "pytest",
+    "python",
     "fuzzing",
     "date",
     "cli"

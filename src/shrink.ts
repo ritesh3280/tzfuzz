@@ -4,7 +4,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import type { Adapter, TestResult } from './adapters/types.js';
-import { REGISTER_URL, runScenario } from './runner.js';
+import { PYTHON_CLOCK_DIR, REGISTER_URL, runScenario } from './runner.js';
 import { DEFAULT_ZONES, instantsFor, type Scenario } from './scenarios.js';
 import { pool, type Failure, type FailureInScenario } from './sweep.js';
 import { offsetMinutes, wallTime } from './tz.js';
@@ -273,18 +273,22 @@ export function registerSpecifier(dir: string): string {
 
 export function reproCommand(givenDir: string, adapter: Adapter, start: FailingStart, instant: number): string {
   const dir = realpathSync(givenDir);
-  const { args, env } = adapter.command({ dir, only: start.result });
+  const { program, args, env } = adapter.command({ dir, only: start.result });
+  const clock: Record<string, string> =
+    program === undefined
+      ? { NODE_OPTIONS: [`--import ${registerSpecifier(dir)}`, env.NODE_OPTIONS].filter(Boolean).join(' ') }
+      : { PYTHONPATH: [PYTHON_CLOCK_DIR, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) };
   const variables: Record<string, string> = {
     ...env,
     CI: '1',
     TZ: start.scenario.zone,
     TZFUZZ_NOW: localIso(instant, start.scenario.zone),
     ...(start.scenario.tick ? {} : { TZFUZZ_TICK: '0' }),
-    NODE_OPTIONS: [`--import ${registerSpecifier(dir)}`, env.NODE_OPTIONS].filter(Boolean).join(' '),
+    ...clock,
   };
-  const words = args.map((arg) => (path.isAbsolute(arg) ? path.relative(dir, arg) : arg));
+  const relative = (word: string) => (path.isAbsolute(word) ? path.relative(dir, word) : word);
   const assignments = Object.entries(variables).map(([name, value]) => `${name}=${shellQuote(value)}`);
-  return ['cd', shellQuote(dir), '&&', ...assignments, 'node', ...words.map(shellQuote)].join(' ');
+  return ['cd', shellQuote(dir), '&&', ...assignments, ...[program ?? 'node', ...args].map(relative).map(shellQuote)].join(' ');
 }
 
 export type ShrunkFailure =

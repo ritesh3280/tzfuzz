@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { ADAPTERS, detectAdapter } from './adapters/index.js';
+import { pytestAdapter } from './adapters/pytest.js';
 import type { Adapter } from './adapters/types.js';
 import { reportJson, reportMarkdown, terminalSummary, type ReportInput, type ReportOptions } from './report.js';
 import type { RunTarget } from './runner.js';
@@ -10,9 +11,9 @@ import { buildScenarios, type Preset } from './scenarios.js';
 import { shrink, type ShrinkProgress } from './shrink.js';
 import { confirmedGroups, isConfirmed, sweep, type SweepProgress } from './sweep.js';
 
-const USAGE = 'usage: tzfuzz [dir] [--preset quick|standard|deep] [--zones a,b] [--runner node|vitest] [--concurrency n] [--year y] [--no-shrink]';
+const USAGE = 'usage: tzfuzz [dir] [--preset quick|standard|deep] [--zones a,b] [--runner node|vitest|pytest] [--python path] [--concurrency n] [--year y] [--no-shrink]';
 const PRESETS: readonly Preset[] = ['quick', 'standard', 'deep'];
-const RUNNERS: Record<string, string> = { node: 'node:test', vitest: 'vitest' };
+const RUNNERS: Record<string, string> = { node: 'node:test', vitest: 'vitest', pytest: 'pytest' };
 const BUILD_FIRST =
   'tzfuzz runs your test runner directly, so npm steps like "pretest" don\'t run; build first if your tests need it.';
 
@@ -20,6 +21,7 @@ class UsageError extends Error {}
 
 interface CliOptions extends Omit<ReportOptions, 'runner'> {
   runner?: string;
+  python?: string;
 }
 
 function parseOptions(argv: string[]): CliOptions | 'help' {
@@ -32,6 +34,7 @@ function parseOptions(argv: string[]): CliOptions | 'help' {
       preset: { type: 'string', default: 'standard' },
       zones: { type: 'string' },
       runner: { type: 'string' },
+      python: { type: 'string' },
       concurrency: { type: 'string', default: '2' },
       year: { type: 'string', default: String(new Date().getUTCFullYear()) },
       shrink: { type: 'boolean', default: true },
@@ -43,7 +46,7 @@ function parseOptions(argv: string[]): CliOptions | 'help' {
   const dir = path.resolve(positionals[0] ?? '.');
   if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new UsageError(`not a folder: ${dir}`);
   if (!PRESETS.includes(values.preset as Preset)) throw new UsageError(`--preset must be quick, standard or deep, got ${values.preset}`);
-  if (values.runner !== undefined && !(values.runner in RUNNERS)) throw new UsageError(`--runner must be node or vitest, got ${values.runner}`);
+  if (values.runner !== undefined && !(values.runner in RUNNERS)) throw new UsageError(`--runner must be node or vitest, got ${values.runner} (or pytest, for Python projects)`);
   if (!/^[1-9]\d*$/.test(values.concurrency)) throw new UsageError(`--concurrency must be a whole number of at least 1, got ${values.concurrency}`);
   if (!/^\d{4}$/.test(values.year)) throw new UsageError(`--year must be a four-digit year, got ${values.year}`);
   const zones = values.zones?.split(',').map((zone) => zone.trim()).filter(Boolean);
@@ -53,6 +56,7 @@ function parseOptions(argv: string[]): CliOptions | 'help' {
     preset: values.preset as Preset,
     ...(zones ? { zones } : {}),
     ...(values.runner ? { runner: values.runner } : {}),
+    ...(values.python ? { python: values.python } : {}),
     concurrency: Number(values.concurrency),
     year: Number(values.year),
     shrink: values.shrink,
@@ -60,8 +64,10 @@ function parseOptions(argv: string[]): CliOptions | 'help' {
 }
 
 function chooseAdapter(options: CliOptions): Adapter {
-  if (options.runner === undefined) return detectAdapter(options.dir);
-  return ADAPTERS.find((candidate) => candidate.name === RUNNERS[options.runner as string]) as Adapter;
+  const adapter = options.runner === undefined ? detectAdapter(options.dir) : (ADAPTERS.find((candidate) => candidate.name === RUNNERS[options.runner as string]) as Adapter);
+  if (options.python === undefined) return adapter;
+  if (adapter.name !== 'pytest') throw new UsageError(`--python only applies to pytest projects, and ${options.dir} runs ${adapter.name}`);
+  return pytestAdapter(options.python);
 }
 
 const targetLabel = (target: RunTarget) => (target === null ? 'baseline' : 'clockOnly' in target ? (target.tick ? 'clock control' : 'frozen clock control') : `${target.zone} ${target.key}`);

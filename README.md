@@ -2,13 +2,13 @@
 
 Find timezone and DST bugs your tests already know about, but never run into.
 
-tzfuzz reruns your project's existing Vitest or node:test suite under about 90 generated scenarios: just after midnight in Tokyo, late evening in Los Angeles, the millisecond before New York's clocks jump forward, New Year in Kiritimati, and so on. It reports the tests that pass normally but fail in some scenario, and for each one it finds the exact failing time window, the zones it fails in, and a command that reproduces it.
+tzfuzz reruns your project's existing Vitest, node:test or pytest suite under about 90 generated scenarios: just after midnight in Tokyo, late evening in Los Angeles, the millisecond before New York's clocks jump forward, New Year in Kiritimati, and so on. It reports the tests that pass normally but fail in some scenario, and for each one it finds the exact failing time window, the zones it fails in, and a command that reproduces it.
 
 ```sh
 npx tzfuzz
 ```
 
-Run it in the folder that holds your `package.json`. It needs Node 22.12 or later and a `test` script that runs `vitest` or `node --test`. Nothing to install in your project and no code changes.
+Run it in the folder that holds your `package.json`, or your pytest configuration for a Python project. It needs Node 22.12 or later, and either a `test` script that runs `vitest` or `node --test`, or pytest (see [Python](#python-pytest)). Nothing to install in your project and no code changes.
 
 ## What it finds
 
@@ -70,8 +70,8 @@ tzfuzz runs your test runner directly, not through `npm test`, so npm steps like
 ## Usage
 
 ```text
-tzfuzz [dir] [--preset quick|standard|deep] [--zones a,b] [--runner node|vitest]
-       [--concurrency n] [--year y] [--no-shrink]
+tzfuzz [dir] [--preset quick|standard|deep] [--zones a,b] [--runner node|vitest|pytest]
+       [--python path] [--concurrency n] [--year y] [--no-shrink]
 ```
 
 | Option | Default | |
@@ -79,12 +79,26 @@ tzfuzz [dir] [--preset quick|standard|deep] [--zones a,b] [--runner node|vitest]
 | `dir` | `.` | the project folder |
 | `--preset` | `standard` | how many scenarios (see above) |
 | `--zones` | | only these IANA zones, for example `Asia/Tokyo,America/New_York` |
-| `--runner` | detected from the `test` script | `node` or `vitest` |
+| `--runner` | detected from the `test` script or pytest configuration | `node`, `vitest` or `pytest` |
+| `--python` | `.venv/bin/python`, then `venv/bin/python`, then `python3` | the Python that has your project and pytest installed |
 | `--concurrency` | `2` | runs at a time |
 | `--year` | the current year | the year scenarios are built for |
 | `--no-shrink` | | find failures, skip the windows, zones and repros |
 
 Exit codes: **0** no new failures, **1** at least one confirmed new failure, **2** tzfuzz couldn't run (a usage error, no supported test script, or your tests don't run normally). Low-confidence failures alone exit 0, so a flaky test doesn't fail CI.
+
+### Python (pytest)
+
+```sh
+npx tzfuzz path/to/project --python path/to/project/.venv/bin/python
+```
+
+A folder is a pytest project when it has `pytest.ini`, `conftest.py`, or a pytest section in `pyproject.toml`, `setup.cfg` or `tox.ini`. tzfuzz runs `python -m pytest` there with your own configuration, and adds:
+
+- **the fake clock,** through a `sitecustomize.py` that tzfuzz puts first on `PYTHONPATH` in each scenario. It fakes `time.time()`, `time.time_ns()`, `time.localtime()`, `gmtime()`, `ctime()`, `asctime()` and `strftime()` without a time argument, `datetime.now()`, `utcnow()`, `today()` and `date.today()`. A `sitecustomize` of your own still runs after it.
+- **a small results plugin,** `-p no:cacheprovider -p no:randomly`, `--continue-on-collection-errors` and `--maxfail=0`. Retries from pytest-rerunfailures are turned off, so they can't hide a failure. Nothing is written into your project: no `.pytest_cache`, no `__pycache__`, and a coverage data file goes to a temporary folder.
+
+A project that changes `TZ` and calls `time.tzset()` (in a conftest or a fixture) is detected like on Node. Repro commands start your Python with the same `PYTHONPATH` and a single node id.
 
 ## Reports
 
@@ -127,7 +141,9 @@ jobs:
 
 ## Limits
 
-- **Vitest and node:test only,** with a plain `vitest …` or `node … --test …` test script.
+- **Vitest, node:test and pytest only,** with a plain `vitest …` or `node … --test …` test script for Node.
+- **Python code that reads the system clock in C isn't faked:** `pandas.Timestamp.now()`, `numpy.datetime64('now')`, and `datetime` objects that C extensions create, such as database drivers' results, which are real `datetime` instances: `isinstance` works on them, but `type(x) is datetime` doesn't. Zone scenarios still apply to all of it, because `TZ` is real. Python started with `-S`, `-I` or `-E` skips `sitecustomize` and gets no fake clock.
+- **Python's tz database is the system's** (`/usr/share/zoneinfo`, or the `tzdata` package), not Node's, so a Python project can see slightly different rules from Node on the same machine.
 - **Results depend on Node's tz database** (`process.versions.tz`). A zone whose rules changed recently can behave differently on another Node version; `report.json` records the one used.
 - **One window per failure.** A bug that fails in more than one pattern (like the holiday check above) is summarized by the first confirmed scenario; the others are in `report.md`. The window search assumes the failing stretch is continuous.
 - **Repro commands are for POSIX shells.** Developed and tested on macOS; Linux is expected to work but hasn't been checked in CI yet, and Windows isn't supported.
