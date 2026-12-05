@@ -38,7 +38,7 @@ tzfuzz: 3 tests compared across 87 scenarios in 51.7 s: 3 new failures
   ✖ test/schedule.test.ts > lab schedule is closed on a holiday
     fails 2026-06-15 17:00–24:00 local in America/Los_Angeles (2026-06-16 00:00–07:00 UTC), 7 h; fails in every zone behind UTC (5 of 17)
   ✖ test/schedule.test.ts > lab schedule reads the due day from a date
-    fails at every time checked in America/Los_Angeles (zone-only); fails in every zone behind UTC (5 of 17)
+    fails at every time checked; fails in every zone behind UTC (5 of 17)
   ✖ test/schedule.test.ts > lab schedule tomorrow is the same time tomorrow
     fails 2026-03-07 02:00 – 2026-03-08 03:00 local in America/New_York (2026-03-07 07:00 – 2026-03-08 07:00 UTC), 24 h; fails at the clock change in every zone that has one (9 of 9)
 Reports: .tzfuzz/report.md, .tzfuzz/report.json
@@ -85,7 +85,7 @@ tzfuzz [dir] [--preset quick|standard|deep] [--zones a,b] [--runner node|vitest|
 | `--year` | the current year | the year scenarios are built for |
 | `--no-shrink` | | find failures, skip the windows, zones and repros |
 
-Exit codes: **0** no new failures, **1** at least one confirmed new failure, **2** tzfuzz couldn't run (a usage error, no supported test script, or your tests don't run normally). Low-confidence failures alone exit 0, so a flaky test doesn't fail CI.
+Exit codes: **0** no new failures, **1** at least one confirmed new failure, or a zone in which every run crashes, **2** tzfuzz couldn't check (a usage error, no supported test script, your tests don't run normally, or nothing could be compared). Low-confidence failures alone exit 0, so a flaky test doesn't fail CI.
 
 ### Python (pytest)
 
@@ -141,12 +141,15 @@ jobs:
 
 ## Limits
 
-- **Vitest, node:test and pytest only,** with a plain `vitest …` or `node … --test …` test script for Node.
+- **Only what your tests check.** tzfuzz changes the zone and the current time, not the dates written into your tests. A test that only ever uses 15 June never tries 31 December.
+- **It runs your whole suite about 90 times** on the standard preset (about 25 on quick), so it suits suites that finish in seconds. There's no resume: a stopped run reports nothing.
+- **Tests that share a database file or other state on disk** can disturb each other when runs overlap; use `--concurrency 1`.
+- **Vitest, node:test and pytest only,** with a plain `vitest …` or `node … --test …` test script for Node. Vitest browser mode isn't supported.
 - **Python code that reads the system clock in C isn't faked:** `pandas.Timestamp.now()`, `numpy.datetime64('now')`, and `datetime` objects that C extensions create, such as database drivers' results, which are real `datetime` instances: `isinstance` works on them, but `type(x) is datetime` doesn't. Zone scenarios still apply to all of it, because `TZ` is real. Python started with `-S`, `-I` or `-E` skips `sitecustomize` and gets no fake clock.
 - **Python's tz database is the system's** (`/usr/share/zoneinfo`, or the `tzdata` package), not Node's, so a Python project can see slightly different rules from Node on the same machine.
 - **Results depend on Node's tz database** (`process.versions.tz`). A zone whose rules changed recently can behave differently on another Node version; `report.json` records the one used.
 - **One window per failure.** A bug that fails in more than one pattern (like the holiday check above) is summarized by the first confirmed scenario; the others are in `report.md`. The window search assumes the failing stretch is continuous.
-- **Repro commands are for POSIX shells.** Developed and tested on macOS; Linux is expected to work but hasn't been checked in CI yet, and Windows isn't supported.
+- **Repro commands are for POSIX shells.** Developed on macOS; the test suite also passes on Linux (Node 24, Python 3.11). Windows isn't supported.
 - **Vitest's `vmThreads` and `vmForks` pools** don't share the fake clock, so tzfuzz runs Vitest with `--pool=forks`.
 - **A project that sets `TZ` itself** (in a config or setup file) only gets clock scenarios, not zone ones; tzfuzz detects this and says so.
 
