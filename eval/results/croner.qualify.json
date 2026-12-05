@@ -1,0 +1,17 @@
+{
+  "repo": "croner",
+  "plainMs": [
+    32982,
+    33020,
+    32933
+  ],
+  "tests": 836,
+  "failing": [],
+  "exercisedFiles": [
+    "src/helpers/timezone.ts",
+    "src/date.ts",
+    "src/croner.ts"
+  ],
+  "unexercisedFiles": [],
+  "exercisedSites": 49
+}

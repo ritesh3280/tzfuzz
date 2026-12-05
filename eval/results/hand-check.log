@@ -1,0 +1,71 @@
+MISSED date-light#2 year-getter-local-to-utc src/startEnd.ts:113 hits=1 code=0 Tests  138 passed (138)
+MISSED date-light#3 day-arithmetic-as-24h src/startEnd.ts:44 hits=3 code=0 Tests  138 passed (138)
+CAUGHT date-light#7 America/New_York {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#7 UTC {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#7 America/Los_Angeles {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#7 Asia/Kolkata {"code":1,"summary":"Tests  1 failed | 137 passed (138)"}
+CAUGHT date-light#7 Asia/Tokyo {"code":1,"summary":"Tests  1 failed | 137 passed (138)"}
+CAUGHT date-light#7 Pacific/Auckland {"code":1,"summary":"Tests  1 failed | 137 passed (138)"}
+CAUGHT date-light#8 America/New_York {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#8 UTC {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#8 America/Los_Angeles {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#8 Asia/Kolkata {"code":1,"summary":"Tests  1 failed | 137 passed (138)"}
+CAUGHT date-light#8 Asia/Tokyo {"code":1,"summary":"Tests  1 failed | 137 passed (138)"}
+CAUGHT date-light#8 Pacific/Auckland {"code":1,"summary":"Tests  1 failed | 137 passed (138)"}
+MISSED date-light#9 day-arithmetic-as-24h src/query.ts:86 hits=4 code=0 Tests  138 passed (138)
+CAUGHT date-light#12 America/New_York {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#12 UTC {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#12 America/Los_Angeles {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#12 Asia/Kolkata {"code":1,"summary":"Tests  1 failed | 137 passed (138)"}
+CAUGHT date-light#12 Asia/Tokyo {"code":1,"summary":"Tests  1 failed | 137 passed (138)"}
+CAUGHT date-light#12 Pacific/Auckland {"code":1,"summary":"Tests  1 failed | 137 passed (138)"}
+MISSED date-light#13 year-getter-local-to-utc src/diff.ts:90 hits=8 code=0 Tests  138 passed (138)
+MISSED date-light#14 day-arithmetic-as-24h src/add.ts:16 hits=7 code=0 Tests  138 passed (138)
+MISSED date-light#18 year-getter-local-to-utc src/format.ts:90 hits=5 code=0 Tests  138 passed (138)
+MISSED date-light#19 day-arithmetic-as-24h src/startEnd.ts:58 hits=1 code=0 Tests  138 passed (138)
+MISSED date-light#20 constructor-local-to-utc src/query.ts:88 hits=4 code=0 Tests  138 passed (138)
+MISSED date-light#23 year-getter-local-to-utc src/diff.ts:16 hits=12 code=0 Tests  138 passed (138)
+MISSED date-light#27 year-getter-local-to-utc src/diff.ts:127 hits=4 code=0 Tests  138 passed (138)
+MISSED date-light#31 year-getter-local-to-utc src/diff.ts:127 hits=4 code=0 Tests  138 passed (138)
+CAUGHT date-light#32 America/New_York {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#32 UTC {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#32 America/Los_Angeles {"code":0,"summary":"Tests  138 passed (138)"}
+CAUGHT date-light#32 Asia/Kolkata {"code":1,"summary":"Tests  2 failed | 136 passed (138)"}
+CAUGHT date-light#32 Asia/Tokyo {"code":1,"summary":"Tests  2 failed | 136 passed (138)"}
+CAUGHT date-light#32 Pacific/Auckland {"code":1,"summary":"Tests  2 failed | 136 passed (138)"}
+MISSED openstatus-status-page#1 getter-local-to-utc src/lib/formatter.ts:205 hits=0 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#3 time-zone-option-dropped src/lib/formatter.ts:186 hits=2 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#4 getter-local-to-utc src/lib/formatter.ts:207 hits=0 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#5 year-getter-local-to-utc src/lib/formatter.ts:61 hits=40 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#7 getter-local-to-utc src/content/markdown/helpers.ts:421 hits=10 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#8 year-getter-local-to-utc src/content/markdown/helpers.ts:352 hits=23 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#11 year-getter-local-to-utc src/lib/formatter.ts:203 hits=0 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#13 getter-local-to-utc src/content/markdown/helpers.ts:381 hits=14 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#14 year-getter-local-to-utc src/content/markdown/helpers.ts:377 hits=14 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#15 time-zone-option-dropped src/lib/formatter.ts:156 hits=1 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#17 year-getter-local-to-utc src/content/markdown/helpers.ts:425 hits=10 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#19 getter-local-to-utc src/lib/formatter.ts:62 hits=40 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#21 getter-local-to-utc src/lib/formatter.ts:206 hits=0 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#23 getter-local-to-utc src/content/markdown/helpers.ts:368 hits=28 code=0 Tests  551 passed | 1 skipped (552)
+MISSED openstatus-status-page#25 getter-local-to-utc src/content/markdown/helpers.ts:425 hits=10 code=0 Tests  551 passed | 1 skipped (552)
+MISSED hourmint#1 getter-local-to-utc src/pages/WorkLog.tsx:230 hits=7 code=0 Tests  24 passed (24)
+MISSED hourmint#2 year-getter-local-to-utc src/lib/dates.ts:9 hits=27 code=0 Tests  24 passed (24)
+MISSED hourmint#3 day-arithmetic-as-24h src/lib/dates.ts:9 hits=27 code=0 Tests  24 passed (24)
+MISSED hourmint#4 constructor-local-to-utc src/lib/dates.ts:5 hits=7 code=0 Tests  24 passed (24)
+CAUGHT hourmint#5 America/New_York {"code":0,"summary":"Tests  24 passed (24)"}
+CAUGHT hourmint#5 UTC {"code":0,"summary":"Tests  24 passed (24)"}
+CAUGHT hourmint#5 America/Los_Angeles {"code":0,"summary":"Tests  24 passed (24)"}
+CAUGHT hourmint#5 Asia/Kolkata {"code":1,"summary":"Tests  1 failed | 23 passed (24)"}
+CAUGHT hourmint#5 Asia/Tokyo {"code":1,"summary":"Tests  1 failed | 23 passed (24)"}
+CAUGHT hourmint#5 Pacific/Auckland {"code":1,"summary":"Tests  1 failed | 23 passed (24)"}
+MISSED hourmint#7 year-getter-local-to-utc src/lib/dates.ts:20 hits=5 code=0 Tests  24 passed (24)
+MISSED hourmint#9 getter-local-to-utc src/lib/dates.ts:51 hits=0 code=0 Tests  24 passed (24)
+MISSED hourmint#10 year-getter-local-to-utc src/lib/dates.ts:29 hits=41 code=0 Tests  24 passed (24)
+MISSED hourmint#11 constructor-local-to-utc src/lib/dates.ts:24 hits=0 code=0 Tests  24 passed (24)
+MISSED hourmint#12 getter-local-to-utc src/lib/dates.ts:51 hits=0 code=0 Tests  24 passed (24)
+MISSED hourmint#13 year-getter-local-to-utc src/lib/dates.ts:5 hits=7 code=0 Tests  24 passed (24)
+MISSED hourmint#15 getter-local-to-utc src/lib/dates.ts:5 hits=7 code=0 Tests  24 passed (24)
+MISSED hourmint#16 year-getter-local-to-utc src/lib/dates.ts:51 hits=0 code=0 Tests  24 passed (24)
+MISSED hourmint#17 constructor-local-to-utc src/lib/dates.ts:20 hits=5 code=0 Tests  24 passed (24)
+MISSED hourmint#18 getter-local-to-utc src/lib/dates.ts:9 hits=27 code=0 Tests  24 passed (24)
+exit 0

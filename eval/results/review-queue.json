@@ -1,0 +1,111 @@
+{
+  "caughtByNone": [
+    {
+      "mutant": "openstatus-status-page#14",
+      "operator": "year-getter-local-to-utc",
+      "site": "src/content/markdown/helpers.ts:377",
+      "original": ".getFullYear()",
+      "replacement": ".getUTCFullYear()"
+    },
+    {
+      "mutant": "openstatus-status-page#17",
+      "operator": "year-getter-local-to-utc",
+      "site": "src/content/markdown/helpers.ts:425",
+      "original": ".getFullYear()",
+      "replacement": ".getUTCFullYear()"
+    },
+    {
+      "mutant": "openstatus-status-page#8",
+      "operator": "year-getter-local-to-utc",
+      "site": "src/content/markdown/helpers.ts:352",
+      "original": ".getFullYear()",
+      "replacement": ".getUTCFullYear()"
+    },
+    {
+      "mutant": "hourmint#16",
+      "operator": "year-getter-local-to-utc",
+      "site": "src/lib/dates.ts:51",
+      "original": ".getFullYear()",
+      "replacement": ".getUTCFullYear()"
+    },
+    {
+      "mutant": "hourmint#13",
+      "operator": "year-getter-local-to-utc",
+      "site": "src/lib/dates.ts:5",
+      "original": ".getFullYear()",
+      "replacement": ".getUTCFullYear()"
+    },
+    {
+      "mutant": "hourmint#9",
+      "operator": "getter-local-to-utc",
+      "site": "src/lib/dates.ts:51",
+      "original": ".getDate()",
+      "replacement": ".getUTCDate()"
+    },
+    {
+      "mutant": "hourmint#1",
+      "operator": "getter-local-to-utc",
+      "site": "src/pages/WorkLog.tsx:230",
+      "original": ".getDate()",
+      "replacement": ".getUTCDate()"
+    },
+    {
+      "mutant": "hourmint#10",
+      "operator": "year-getter-local-to-utc",
+      "site": "src/lib/dates.ts:29",
+      "original": ".getFullYear()",
+      "replacement": ".getUTCFullYear()"
+    },
+    {
+      "mutant": "date-light#20",
+      "operator": "constructor-local-to-utc",
+      "site": "src/query.ts:88",
+      "original": "new Date(d.getFullYear(), 0, 1)",
+      "replacement": "new Date(Date.UTC(d.getFullYear(), 0, 1))"
+    },
+    {
+      "mutant": "date-light#14",
+      "operator": "day-arithmetic-as-24h",
+      "site": "src/add.ts:16",
+      "original": "result.setDate(result.getDate() + amount)",
+      "replacement": "result.setTime(result.getTime() + (amount) * 86400000)"
+    }
+  ],
+  "caught": [
+    {
+      "mutant": "date-light#12",
+      "operator": "getter-local-to-utc",
+      "site": "src/compare.ts:72",
+      "original": ".getMonth()",
+      "replacement": ".getUTCMonth()"
+    },
+    {
+      "mutant": "date-light#7",
+      "operator": "getter-local-to-utc",
+      "site": "src/query.ts:11",
+      "original": ".getDay()",
+      "replacement": ".getUTCDay()"
+    },
+    {
+      "mutant": "hourmint#5",
+      "operator": "iso-slice-for-local-date",
+      "site": "src/lib/dates.ts:29",
+      "original": "${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, \"0\")}-${String(d.getDate()).padStart(2, \"0\")}",
+      "replacement": "${d.toISOString().slice(0, 10)}"
+    },
+    {
+      "mutant": "date-light#32",
+      "operator": "getter-local-to-utc",
+      "site": "src/add.ts:62",
+      "original": ".getDate()",
+      "replacement": ".getUTCDate()"
+    },
+    {
+      "mutant": "date-light#8",
+      "operator": "year-getter-local-to-utc",
+      "site": "src/add.ts:59",
+      "original": ".getFullYear()",
+      "replacement": ".getUTCFullYear()"
+    }
+  ]
+}

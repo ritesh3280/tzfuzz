@@ -1,0 +1,37 @@
+{"mutant":"control","method":"plain","status":"ok","failed":[],"errors":[],"suiteRuns":2,"wallMs":8209}
+{"mutant":"hourmint#1","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1503}
+{"mutant":"hourmint#2","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1128}
+{"mutant":"hourmint#3","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2387}
+{"mutant":"hourmint#4","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":3845}
+{"mutant":"hourmint#5","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2518}
+{"mutant":"hourmint#6","method":"plain","status":"ok","killed":true,"flaky":false,"newFailures":["America/New_York|src/lib/format.test.ts > dates formats with the chosen pattern"],"messages":["AssertionError: expected '19:07' to be '14:07' // Object.is equality\n    at /work/hourmint/src/lib/format.test.ts:36:34\n    at file:///work/hourmint/node_modules/vitest/dist/chunks/run.CjdgFZiW.js:163"],"errors":[],"suiteRuns":2,"wallMs":2179}
+{"mutant":"hourmint#7","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1096}
+{"mutant":"hourmint#8","method":"plain","status":"ok","killed":true,"flaky":false,"newFailures":["America/New_York|src/lib/format.test.ts > dates computes week starts and inclusive ranges"],"messages":["AssertionError: expected '2026-11-15' to be '2026-11-16' // Object.is equality\n    at /work/hourmint/src/lib/format.test.ts:41:44\n    at file:///work/hourmint/node_modules/vitest/dist/chunks/run.CjdgF"],"errors":[],"suiteRuns":2,"wallMs":4890}
+{"mutant":"hourmint#9","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2191}
+{"mutant":"hourmint#10","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1937}
+{"mutant":"hourmint#11","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2937}
+{"mutant":"hourmint#12","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2284}
+{"mutant":"hourmint#13","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2363}
+{"mutant":"hourmint#14","method":"plain","status":"ok","killed":true,"flaky":false,"newFailures":["America/New_York|src/lib/format.test.ts > dates formats with the chosen pattern"],"messages":["AssertionError: expected '04/01/2026' to be '05/01/2026' // Object.is equality\n    at /work/hourmint/src/lib/format.test.ts:33:52\n    at file:///work/hourmint/node_modules/vitest/dist/chunks/run.CjdgF"],"errors":[],"suiteRuns":2,"wallMs":2426}
+{"mutant":"hourmint#15","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2570}
+{"mutant":"hourmint#16","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2406}
+{"mutant":"hourmint#17","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2427}
+{"mutant":"hourmint#18","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2236}
+{"mutant":"hourmint#19","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2743}
+{"mutant":"hourmint#20","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2034}
+{"mutant":"hourmint#21","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2170}
+{"mutant":"hourmint#22","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2071}
+{"mutant":"hourmint#23","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":3418}
+{"mutant":"hourmint#24","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2748}
+{"mutant":"hourmint#25","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2078}
+{"mutant":"hourmint#26","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1278}
+{"mutant":"hourmint#27","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1029}
+{"mutant":"hourmint#28","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1821}
+{"mutant":"hourmint#29","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1655}
+{"mutant":"hourmint#30","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1379}
+{"mutant":"hourmint#31","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1045}
+{"mutant":"hourmint#32","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":1885}
+{"mutant":"hourmint#33","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2730}
+{"mutant":"hourmint#34","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2521}
+{"mutant":"hourmint#35","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2070}
+{"mutant":"hourmint#36","method":"plain","status":"ok","killed":false,"flaky":false,"newFailures":[],"messages":[],"errors":[],"suiteRuns":1,"wallMs":2042}

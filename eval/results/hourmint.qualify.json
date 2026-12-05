@@ -1,0 +1,17 @@
+{
+  "repo": "hourmint",
+  "plainMs": [
+    1074,
+    1073,
+    888
+  ],
+  "tests": 24,
+  "failing": [],
+  "exercisedFiles": [
+    "src/pages/WorkLog.tsx",
+    "src/lib/dates.ts",
+    "src/lib/format.ts"
+  ],
+  "unexercisedFiles": [],
+  "exercisedSites": 36
+}

@@ -1,0 +1,21 @@
+{
+  "repo": "date-light",
+  "plainMs": [
+    510,
+    367,
+    365
+  ],
+  "tests": 138,
+  "failing": [],
+  "exercisedFiles": [
+    "src/format.ts",
+    "src/startEnd.ts",
+    "src/add.ts",
+    "src/diff.ts",
+    "src/query.ts",
+    "src/compare.ts",
+    "src/parse.ts"
+  ],
+  "unexercisedFiles": [],
+  "exercisedSites": 94
+}

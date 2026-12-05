@@ -1,0 +1,20 @@
+{
+  "repo": "openstatus-status-page",
+  "plainMs": [
+    2982,
+    3046,
+    2810
+  ],
+  "tests": 552,
+  "failing": [],
+  "exercisedFiles": [
+    "src/lib/formatter.ts",
+    "src/content/markdown/helpers.ts"
+  ],
+  "unexercisedFiles": [
+    "src/app/(status-page)/[domain]/[locale]/(public)/feed/[type]/route.ts",
+    "src/app/(status-page)/[domain]/[locale]/(public)/monitors/[id]/page.tsx",
+    "src/app/(status-page)/[domain]/[locale]/(public)/monitors/page.tsx"
+  ],
+  "exercisedSites": 35
+}
